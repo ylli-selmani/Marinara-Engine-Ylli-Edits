@@ -1,3 +1,4 @@
+import { chatRequestBaseUrl } from "@marinara-engine/shared";
 import { isProviderLocalUrlsEnabled } from "../../config/runtime-config.js";
 import { isLocalInferenceBaseUrl } from "../../middleware/ip-allowlist.js";
 import { safeFetch } from "../../utils/security.js";
@@ -43,7 +44,7 @@ export async function fetchLocalContextLimit(connection: LocalConnection & { api
   if (!canRefreshLocalContext(connection)) return null;
   let root: URL;
   try {
-    root = new URL(connection.baseUrl!);
+    root = new URL(chatRequestBaseUrl(connection.provider, connection.baseUrl!));
   } catch {
     return null;
   }
@@ -76,4 +77,40 @@ export async function fetchLocalContextLimit(connection: LocalConnection & { api
     }),
   );
   return limits.find((limit) => limit !== null) ?? null;
+}
+
+/**
+ * The address Stop also asks to end the reply at (KoboldCpp's /api/extra/abort), for a self-hosted server only:
+ * a cloud service never gets this request.
+ */
+export function localAbortAddress(connection: LocalConnection): string | null {
+  if (!canRefreshLocalContext(connection)) return null;
+  let root: URL;
+  try {
+    root = new URL(chatRequestBaseUrl(connection.provider, connection.baseUrl!));
+  } catch {
+    return null;
+  }
+  root.pathname = root.pathname.replace(/\/(?:api\/)?v1\/?$/, "").replace(/\/+$/, "");
+  root.search = "";
+  root.hash = "";
+  return `${root.href.replace(/\/+$/, "")}/api/extra/abort`;
+}
+
+/** Ask a self-hosted server to stop generating, through the same address checks as its other requests. */
+export async function sendLocalAbort(address: string): Promise<boolean> {
+  const response = await safeFetch(address, {
+    method: "POST",
+    signal: AbortSignal.timeout(5000),
+    maxResponseBytes: 128 * 1024,
+    policy: {
+      allowLocal: isProviderLocalUrlsEnabled(),
+      allowLoopback: true,
+      allowMdns: true,
+      allowedOrigins: [new URL(address).origin],
+      allowedProtocols: ["http:", "https:"],
+      flagName: "PROVIDER_LOCAL_URLS_ENABLED",
+    },
+  });
+  return response.ok;
 }

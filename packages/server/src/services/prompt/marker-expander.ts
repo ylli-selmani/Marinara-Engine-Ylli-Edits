@@ -6,6 +6,7 @@ import type { DB } from "../../db/connection.js";
 import type { CapabilityLorebookContext } from "../capability-packages/capability-lorebook-claims.service.js";
 import { logger } from "../../lib/logger.js";
 import {
+  activeWardrobeOutfitText,
   formatRpgStatsForPrompt,
   isExternallyImportedAgent,
   publicAgentOutput,
@@ -24,6 +25,7 @@ import type {
 } from "@marinara-engine/shared";
 import { createCharactersStorage } from "../storage/characters.storage.js";
 import { createAgentsStorage } from "../storage/agents.storage.js";
+import type { SwipeOverride } from "../storage/lorebook-provenance.js";
 import { getCustomAgentImportPolicy } from "../agents/custom-agent-import-policy.service.js";
 import {
   processLorebooks,
@@ -36,7 +38,7 @@ import { cardPromptText, impersonatePublicFaceText, recordCardText, type PromptC
 import { wrapContent } from "./format-engine.js";
 import { advancedMemoryMarkerContent, type AdvancedMemoryPromptParts } from "./advanced-memory-prompt.js";
 import { sanitizeExampleDialoguePromptLeaf, sanitizePromptLeaf } from "./prompt-escaping.js";
-import { resolveChatSummaryMacros } from "./macro-context.js";
+import { currentWardrobeText, resolveChatSummaryMacros } from "./macro-context.js";
 
 /** World-info positions a lorebook marker can place: position 0 (before) and position 1 (after). */
 export type LorebookMarkerPosition = "before" | "after";
@@ -47,6 +49,8 @@ export interface MarkerContext {
   chatId: string;
   agentHistoryMessageId?: string;
   characterIds: string[];
+  /** The whole active cast for the Current Wardrobe marker (an Individual turn scopes `characterIds` to the speaker). */
+  wardrobeCharacterIds?: string[];
   /** Character scope used only for lorebook matching. */
   lorebookCharacterIds?: string[];
   personaId?: string | null;
@@ -58,7 +62,10 @@ export interface MarkerContext {
     scenario?: string;
     backstory?: string;
     appearance?: string;
+    publicFace?: string;
   };
+  /** #10252: the Persona marker sends the persona's Public Face, when it has one, in place of its card fields. */
+  sendPersonaPublicFace?: boolean;
   /** Raw personaStats JSON (for rpgStats injection) */
   personaStats?: any;
   chatMessages: ChatMLMessage[];
@@ -83,6 +90,8 @@ export interface MarkerContext {
   presetOutletNames?: string[];
   /** Source agent IDs whose generated lorebooks should be excluded from scanning. */
   excludedLorebookSourceAgentIds?: string[];
+  /** #9999: a regenerate's swipe override for the lorebook scan (see SwipeOverride). */
+  swipeOverride?: SwipeOverride;
   /** When true, lorebook markers expand to empty content without scanning global or scoped lorebooks. */
   disableLorebooks?: boolean;
   /** Pre-computed embedding of the chat context for semantic lorebook matching. */
@@ -220,6 +229,16 @@ export async function expandMarker(
       return expandDialogueExamples(config, ctx);
     case "agent_data":
       return expandAgentData(config, ctx);
+    case "current_wardrobe":
+      return {
+        content: await currentWardrobeText(
+          ctx.db,
+          ctx.wardrobeCharacterIds ?? ctx.characterIds,
+          ctx.macroCtx,
+          ctx.wrapFormat,
+          ctx.lorebookScanMessages ?? ctx.chatMessages,
+        ),
+      };
     default:
       return { content: "" };
   }
@@ -329,6 +348,7 @@ function macroContextForCharacterProfile(base: MacroContext, profile: CharacterM
       personality: profile.personality,
       backstory: profile.backstory,
       appearance: profile.appearance,
+      outfit: profile.outfit,
       publicFace: profile.publicFace,
       scenario: profile.scenario,
       example: profile.example,
@@ -338,13 +358,15 @@ function macroContextForCharacterProfile(base: MacroContext, profile: CharacterM
   };
 }
 
-function characterMacroProfileFromData(data: CharacterData): CharacterMacroProfile {
+/** Exported for the wardrobe regression; `data` is the card as read for the chat (already dressed). */
+export function characterMacroProfileFromData(data: CharacterData): CharacterMacroProfile {
   return {
     name: data.name ?? "Character",
     description: data.description ?? "",
     personality: data.personality ?? "",
     backstory: data.extensions?.backstory ?? "",
     appearance: data.extensions?.appearance ?? "",
+    outfit: activeWardrobeOutfitText(data),
     publicFace: data.extensions?.publicFace ?? "",
     scenario: data.scenario ?? "",
     example: data.mes_example ?? "",
@@ -393,6 +415,37 @@ async function expandPersona(
   const parts: string[] = [];
   const pName = ctx.personaName || "User";
 
+  const publicFace = ctx.sendPersonaPublicFace === true ? cardPromptText(ctx.personaFields?.publicFace) : "";
+  const publicFaceLeaf = publicFace ? resolveSanitizedPromptLeaf(publicFace, ctx).trim() : "";
+  if (publicFaceLeaf) {
+    // "none" drops wrapper labels, so name the face as the Character marker does.
+    parts.push(
+      ctx.wrapFormat === "none"
+        ? `${pName}: ${publicFaceLeaf}`
+        : wrapContent(publicFaceLeaf, "public_face", ctx.wrapFormat, 2),
+    );
+  } else {
+    parts.push(...personaCardFieldParts(ctx, macroOptions));
+  }
+
+  // Include RPG attributes if enabled
+  if (ctx.personaStats?.rpgStats?.enabled) {
+    const rpg = ctx.personaStats.rpgStats as RPGStatsConfig;
+    const statsText = formatRpgStatsForPrompt(rpg);
+    if (statsText) {
+      parts.push(wrapContent(resolveSanitizedPromptLeaf(statsText, ctx), "rpg_attributes", ctx.wrapFormat, 2));
+    }
+  }
+
+  if (parts.length === 0) return { content: "" };
+
+  return {
+    content: wrapContent(parts.join("\n"), pName, ctx.wrapFormat, 1),
+  };
+}
+
+function personaCardFieldParts(ctx: MarkerContext, macroOptions?: ResolveMacroOptions): string[] {
+  const parts: string[] = [];
   const personaDescription = cardPromptText(ctx.personaDescription);
   const personaPersonality = cardPromptText(ctx.personaFields?.personality);
   const personaBackstory = cardPromptText(ctx.personaFields?.backstory);
@@ -424,21 +477,7 @@ async function expandPersona(
     macroOptions?.onPersonaExampleResolved?.(resolvedExample);
     parts.push(wrapContent(resolvedExample, "example_dialogue", ctx.wrapFormat, 2));
   }
-
-  // Include RPG attributes if enabled
-  if (ctx.personaStats?.rpgStats?.enabled) {
-    const rpg = ctx.personaStats.rpgStats as RPGStatsConfig;
-    const statsText = formatRpgStatsForPrompt(rpg);
-    if (statsText) {
-      parts.push(wrapContent(resolveSanitizedPromptLeaf(statsText, ctx), "rpg_attributes", ctx.wrapFormat, 2));
-    }
-  }
-
-  if (parts.length === 0) return { content: "" };
-
-  return {
-    content: wrapContent(parts.join("\n"), pName, ctx.wrapFormat, 1),
-  };
+  return parts;
 }
 
 // ── Lorebook / World Info ──────────────────────
@@ -471,6 +510,7 @@ export async function ensureLorebookScan(ctx: MarkerContext): Promise<LorebookSc
               },
             }
           : {}),
+        swipeOverride: ctx.swipeOverride,
         tokenBudget: ctx.lorebookTokenBudget,
         chatEmbedding: ctx.chatEmbedding ?? null,
         semanticEmbeddingsByLorebookId: ctx.semanticEmbeddingsByLorebookId,

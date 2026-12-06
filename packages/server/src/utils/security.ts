@@ -379,9 +379,17 @@ function preferIpv4Records(
   return [...records].sort((a, b) => a.family - b.family);
 }
 
+export type OutboundUrlPolicyError = Error & { flagName?: string };
+
 function flagHint(policy: OutboundUrlPolicy): string {
   if (!policy.flagName) return "";
   return ` Set ${policy.flagName}=true in your .env file to allow this (changes take effect within ~2s without a restart).`;
+}
+
+function localUrlBlockedError(message: string, policy: OutboundUrlPolicy): OutboundUrlPolicyError {
+  const error: OutboundUrlPolicyError = new Error(message);
+  if (policy.flagName) error.flagName = policy.flagName;
+  return error;
 }
 
 function describeBlockedAddresses(addresses: Array<{ address: string }>, policy: OutboundUrlPolicy): string {
@@ -421,8 +429,9 @@ async function validateResolvedAddresses(
   if (!policy.allowLocal && addresses.some((record) => isBlockedResolvedAddress(record.address, policy))) {
     // Genuine policy.allowLocal-driven rejection — naming the flag is useful.
     const target = originalUrl ?? hostname;
-    throw new Error(
+    throw localUrlBlockedError(
       `Refused to fetch ${target}: '${hostname}'${describeBlockedAddresses(addresses, policy)} is in a private, loopback, metadata, or reserved IP range.${flagHint(policy)}`,
+      policy,
     );
   }
   return addresses;
@@ -468,8 +477,9 @@ export async function validateOutboundUrl(url: string | URL, policy: OutboundUrl
       !(policy.allowMdns && isMdnsHostname(parsed.hostname))
     ) {
       // Genuine policy.allowLocal-driven rejection — naming the flag is useful.
-      throw new Error(
+      throw localUrlBlockedError(
         `Refused to fetch ${original}: hostname '${parsed.hostname}' is local or reserved.${flagHint(policy)}`,
+        policy,
       );
     }
 
@@ -704,44 +714,35 @@ function capStreamingResponse(
     return response;
   }
   let total = 0;
-  let innerReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  const reader = response.body.getReader();
   const closeDispatcher = () => dispatcher?.close().catch(() => undefined);
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const reader = response.body!.getReader();
-      innerReader = reader;
-      try {
-        while (true) {
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
           const { done, value } = await reader.read();
           if (done) {
             controller.close();
             await closeDispatcher();
             return;
           }
-
           if (value.byteLength) onResponseData?.();
           total += value.byteLength;
-          if (total > maxBytes) {
-            await reader.cancel().catch(() => undefined);
-            await closeDispatcher();
-            controller.error(new Error(`Outbound response exceeded ${maxBytes} bytes`));
-            return;
-          }
-
+          if (total > maxBytes) throw new Error(`Outbound response exceeded ${maxBytes} bytes`);
           controller.enqueue(value);
+        } catch (err) {
+          controller.error(err);
+          await reader.cancel(err).catch(() => undefined);
+          await closeDispatcher();
         }
-      } catch (err) {
+      },
+      async cancel(reason) {
+        await reader.cancel(reason).catch(() => undefined);
         await closeDispatcher();
-        controller.error(err);
-      } finally {
-        if (innerReader === reader) innerReader = null;
-      }
+      },
     },
-    async cancel(reason) {
-      await innerReader?.cancel(reason).catch(() => undefined);
-      await closeDispatcher();
-    },
-  });
+    { highWaterMark: 0 },
+  );
   return new Response(stream, {
     status: response.status,
     statusText: response.statusText,
@@ -909,10 +910,14 @@ export async function safeFetch(url: string | URL, options: SafeFetchOptions = {
       redirect: "manual",
       // Node's bundled fetch still uses legacy handlers; custom dispatchers retain their caller's contract.
       dispatcher: dispatcher ?? (internalDispatcher ? new Dispatcher1Wrapper(internalDispatcher) : undefined),
-    } as unknown as RequestInit);
+    } as unknown as RequestInit).catch((error: unknown) => {
+      void internalDispatcher?.close().catch(() => undefined);
+      throw error;
+    });
     if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
-      if (i === redirects) throw new Error("Outbound request exceeded redirect limit");
+      await response.body?.cancel().catch(() => undefined);
       await internalDispatcher?.close().catch(() => undefined);
+      if (i === redirects) throw new Error("Outbound request exceeded redirect limit");
       const previousUrl = current.url;
       const nextUrl = new URL(response.headers.get("location")!, previousUrl);
       if (nextUrl.origin !== previousUrl.origin) {

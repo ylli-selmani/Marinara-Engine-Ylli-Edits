@@ -21,17 +21,21 @@ const { getDB, closeDB } = await import("../../../packages/server/src/db/connect
 const { generateRoutes } = await import("../../../packages/server/src/routes/generate.routes.js");
 const { createGenerationEventSink } = await import("../../../packages/server/src/routes/generate/sse.js");
 const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
-const { createConnectionsStorage } = await import("../../../packages/server/src/services/storage/connections.storage.js");
+const { createConnectionsStorage } =
+  await import("../../../packages/server/src/services/storage/connections.storage.js");
 const { createCharactersStorage } = await import("../../../packages/server/src/services/storage/characters.storage.js");
 const { createPromptsStorage } = await import("../../../packages/server/src/services/storage/prompts.storage.js");
 const { createAgentsStorage } = await import("../../../packages/server/src/services/storage/agents.storage.js");
-const { createCustomToolsStorage } = await import("../../../packages/server/src/services/storage/custom-tools.storage.js");
-const { createAppSettingsStorage } = await import("../../../packages/server/src/services/storage/app-settings.storage.js");
+const { createCustomToolsStorage } =
+  await import("../../../packages/server/src/services/storage/custom-tools.storage.js");
+const { createAppSettingsStorage } =
+  await import("../../../packages/server/src/services/storage/app-settings.storage.js");
 const { roleplayAgentContinuation, roleplayAgentsSeeWhispers, roleplayAgentText } =
   await import("../../../packages/server/src/services/generation/roleplay-commands.js");
 const { createCapabilityPersistenceHost } =
   await import("../../../packages/server/src/services/capability-packages/capability-persistence.service.js");
-const { personas: personasTable } = await import("../../../packages/server/src/db/schema/index.js");
+// Persona names are `characters` rows (persona library) since storage format 12 (#10015).
+const { characters: personasTable } = await import("../../../packages/server/src/db/schema/index.js");
 const { characterDataSchema, DECISION_SMART_ORDER_SETTINGS_KEY, replaceBuiltInAgentDefinitions } =
   await import("../../../packages/shared/dist/index.js");
 
@@ -132,7 +136,7 @@ try {
     ["Alice", "Bob"].map((name) => characters.create(characterDataSchema.parse({ name }))),
   );
   assert(alice && bob);
-  const persona = await characters.createPersona("Mari", "The player.");
+  const persona = await characters.createPersona({ persona: { name: "Mari", description: "The player." } });
   assert(persona);
   const presets = createPromptsStorage(db);
   const preset = await presets.create({
@@ -239,12 +243,13 @@ try {
     2,
     "once in the agent's history and once in the preview, never inserted twice",
   );
-  // The responder in that same request is not a recipient and still gets none of them.
+  // The responder in that same request gets only the whispers it sent, not the user's whisper to Bob.
   const aliceView = mainPrompts.at(-1)!;
   // After the reply, the preview is Alice's own prompt, which still holds the whisper-only turn meant for Bob.
   assert.equal(count(latest("POST_AGENT_FIXTURE"), "[Private whisper to Bob: USER_SECRET]"), 2);
-  for (const secret of ["USER_SECRET", "REPLY_SECRET", "PERSONA_SECRET"])
-    assert(!aliceView.includes(secret), `${secret} stays out of a non-recipient's prompt`);
+  assert(!aliceView.includes("USER_SECRET"), "USER_SECRET stays out of a non-recipient's prompt");
+  for (const secret of ["REPLY_SECRET", "PERSONA_SECRET"])
+    assert(aliceView.includes(secret), `the sender keeps ${secret}`);
   await generate("Bob nods.", bob.id);
   const bobView = mainPrompts.at(-1)!;
   assert(bobView.includes("USER_SECRET") && bobView.includes("REPLY_SECRET"), "the recipient keeps its whispers");
@@ -364,7 +369,7 @@ try {
     ),
     packageReply,
   );
-  // A failed persona read costs only the agent view: the messages and their public text still list.
+  // A failed persona (card) read costs only the agent view: the messages and their public text still list.
   const personaFailingDb = new Proxy(db, {
     get(target, property) {
       if (property === "select")
@@ -550,7 +555,7 @@ try {
 
   // Smart speaker selection reads whispers like every agent, since a whisper to Bob can make Bob the one who replies.
   // The Decision model's transcript and the chat-model selector's both mark each one as private to its recipient,
-  // and a whisper-only message reads as its whisper. Only a speaker comes back, so the responder still gets none.
+  // and a whisper-only message reads as its whisper. Only a speaker comes back, so the responder gets only the whisper it sent.
   await generate('Alice smiles. [whisper: character="Bob" text="SMART_REPLY_SECRET"] Then waits.', alice.id);
   const settings = createAppSettingsStorage(db);
   const decision = await createConnectionsStorage(db).create({
@@ -578,7 +583,8 @@ try {
     assert(smart.includes("[Private whisper to Bob: SMART_USER_SECRET]"), smart);
     assert(!smart.includes("[Private whisper]"), "a whisper-only message reads as its whisper, not a placeholder");
   }
-  assert(!/SMART_(REPLY|USER)_SECRET/u.test(mainPrompts.at(-1)!), "Alice, not a recipient, gets neither whisper");
+  assert(!mainPrompts.at(-1)!.includes("SMART_USER_SECRET"), "Alice, not a recipient, misses the user's whisper");
+  assert(mainPrompts.at(-1)!.includes("SMART_REPLY_SECRET"), "Alice keeps the whisper she sent");
   // The chat-model selector gives a turn's text and each whisper 900 characters apiece, so a long whisper, such as
   // a vision, does not crowd the question asked aloud out of the line.
   const vision = `LONG_VISION${"x".repeat(1_050)}`;

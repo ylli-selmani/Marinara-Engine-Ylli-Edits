@@ -4,9 +4,10 @@
 import { readPeekPromptParts, type PeekPromptPart } from "../services/prompt/peek-injected-parts.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import { parseLorebookWriterOrder, partialInput } from "@marinara-engine/shared";
+import { activeWardrobeOutfitText, parseLorebookWriterOrder, partialInput } from "@marinara-engine/shared";
 import { chatResourceRequestOptions } from "./chat-request-validation.js";
 import { logger } from "../lib/logger.js";
+import { sleep } from "../utils/sleep.js";
 import { prepareJsonResponse } from "../middleware/compress-json.js";
 import { requirePrivilegedAccess } from "../middleware/privileged-gate.js";
 import { getMariDbService } from "../services/mari-db/mari-db.service.js";
@@ -17,7 +18,7 @@ import {
   resolveChatMetadataSecretPlaceholders,
 } from "../utils/stored-secrets.js";
 import { deletePendingForChat } from "../services/professor-mari/workspace-pending-store.js";
-import { cardPromptText } from "../services/prompt/card-text.js";
+import { cardPromptText, sendsPersonaPublicFace } from "../services/prompt/card-text.js";
 import {
   DECISION_PROMPT_QUESTION_LIMIT_SETTINGS_KEY,
   parseDecisionPromptQuestionLimit,
@@ -37,6 +38,7 @@ import {
   DEFAULT_GAME_SYSTEM_PROMPT,
   estimateChatSummaryTokens,
   getChatSummaryMessageIdsToUnhideAfterDelete,
+  chatSummaryEntriesWithin,
   markAutonomousUnreadSchema,
   reassignMessagePersonaSchema,
   nameToXmlTag,
@@ -58,6 +60,8 @@ import {
   formatRpgStatsForPrompt,
   normalizeRpgStatPools,
   characterDataSchema,
+  chatPlayerCardId,
+  chatPlayerFields,
   withoutUnreadableOnboarding,
   readCardOnboarding,
   seedCardVariables,
@@ -113,6 +117,7 @@ import type {
   RulesetLiveStates,
   WorldCustomField,
   HomeFeedSnapshot,
+  CharacterTrackerField,
 } from "@marinara-engine/shared";
 import {
   createChatsStorage,
@@ -128,7 +133,7 @@ import { createMessageTrashStorage, MessageTrashPinnedLimitError } from "../serv
 import { createAppSettingsStorage } from "../services/storage/app-settings.storage.js";
 import { createChatPresetsStorage } from "../services/storage/chat-presets.storage.js";
 import { createCharactersStorage } from "../services/storage/characters.storage.js";
-import { resolveChatUserIdentity } from "../services/chat-user-identity.js";
+import { type ChatUserIdentity, personaPromptFields, resolveChatUserIdentity } from "../services/chat-user-identity.js";
 import { withAvatarFileLifecycleLock } from "../services/image/avatar-file-lifecycle.js";
 import { isFeatureEnabled } from "../services/features/feature-settings.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
@@ -171,7 +176,6 @@ import {
 } from "../services/spatial-context/projection.js";
 import { createSpatialContextStorage } from "../services/storage/spatial-context.storage.js";
 import { restoreBranchHudLists, trimJournalForBranch } from "../services/game/branch-state.js";
-import { removeGameInventoryTelling, switchGameInventoryTelling } from "../services/game/game-inventory.service.js";
 import { applyAllSegmentEdits, applyMessageSegmentEdits } from "../services/game/segment-edits.js";
 import { loadRulesetRegistry, resolveGameRuleset } from "../services/game/ruleset-registry.service.js";
 import { addGamePartyCards, syncGamePartyIds } from "../services/game/game-party-cards.js";
@@ -185,7 +189,7 @@ import {
 } from "../services/chat-summary/connection-resolution.js";
 import { generateMissingConversationSummaries } from "../services/conversation/auto-summary.service.js";
 import { clearChatActivity, recordUserReaction } from "../services/conversation/autonomous.service.js";
-import { rebuildMemoryChunks } from "../services/memory-recall.js";
+import { insertMemoryChunks, rebuildMemoryChunks } from "../services/memory-recall.js";
 import { createAdvancedMemoryService } from "../services/advanced-memory.js";
 import { copyAdvancedMemoryRecords, remapAdvancedMemoryMetadata } from "../services/advanced-memory-transfer.js";
 import { forwardPromptPreview } from "./generate/prompt-preview.js";
@@ -252,6 +256,9 @@ import {
   createClaimedLorebookRescan,
   injectCapabilityContexts,
 } from "../services/generation/capability-prompt-runtime.js";
+import { loadCharacterTrackerFieldsOff } from "../services/agents/agent-tracker-context.js";
+import { contentIncludesWholeText } from "../services/generation/character-prompt-context.js";
+import { sanitizePromptLeaf } from "../services/prompt/prompt-escaping.js";
 import { normalizeBeholderState } from "../services/agents/beholder-state.js";
 import { parseLorebookWriteApprovalText } from "./generate/agent-write-approval.js";
 import { getLorebookNamingScheme, persistLorebookKeeperUpdates } from "./generate/lorebook-keeper-utils.js";
@@ -284,6 +291,8 @@ const MEMORY_RECALL_IMPORT_BATCH_SIZE = 500;
 const PROFESSOR_MARI_INTERNAL_CHAT_MARKER = "professor-mari";
 const SUMMARY_COMBINE_DEFAULT_CONTEXT_TOKENS = 32_768;
 const SUMMARY_COMBINE_MESSAGE_OVERHEAD_TOKENS = 64;
+/** How long a swipe delete waits for the agent runs it cancelled to unwind (as generate waits for a stopped run). */
+const CANCELLED_AGENT_RUN_WAIT_MS = 10_000;
 
 function createChatSummaryAbortTracker(reply: FastifyReply) {
   const controller = new AbortController();
@@ -360,6 +369,34 @@ async function isValidCharacterIdentity(db: Parameters<typeof createCharactersSt
   } catch {
     return false;
   }
+}
+
+/**
+ * One player write (#10015, D5). `playerCardId` names the player's card from either library and is filed in the
+ * field for its library; `personaId` / `personaCharacterId` still work on their own. Answers the fields to write
+ * (none when the request leaves the player alone), or the error to send.
+ */
+async function playerCardWrite(
+  db: Parameters<typeof createCharactersStorage>[0],
+  body: unknown,
+  playerCardId: string | null | undefined,
+): Promise<{ fields: { personaId?: string | null; personaCharacterId?: string | null } } | { error: string }> {
+  const sent = (key: string) => !!body && typeof body === "object" && Object.hasOwn(body, key);
+  if (!sent("playerCardId")) return { fields: {} };
+  if (sent("personaId") || sent("personaCharacterId")) {
+    return { error: "Send the player as playerCardId or as personaId / personaCharacterId, not both." };
+  }
+  if (!playerCardId) return { fields: chatPlayerFields(null) };
+  const card = await createCharactersStorage(db).getById(playerCardId);
+  if (!card) return { error: "Selected player card is invalid or unavailable." };
+  return { fields: chatPlayerFields(card) };
+}
+
+/** Only a card from Personas plays a Game (a missing card is no player, so it passes). */
+async function isGamePlayerCard(db: Parameters<typeof createCharactersStorage>[0], playerId: string | null) {
+  if (!playerId) return true;
+  const card = await createCharactersStorage(db).getById(playerId);
+  return !card || card.library === "persona";
 }
 
 function parseChatMetadata(raw: unknown): Record<string, unknown> {
@@ -461,6 +498,12 @@ function normalizeMemoryRecallImportChunk(value: unknown, importedAt: string): C
     createdAt,
   };
 }
+
+/** A Memory Recall chunk in a chat's native JSONL export: text only, since the importing install makes the vectors. */
+type ChatTranscriptMemoryChunk = Omit<ChatMemoryRecallExportChunk, "embedding" | "embeddingSpaceId"> & {
+  /** Set on a chunk the chat imported from another chat. */
+  sourceChatId?: string;
+};
 
 function getMemoryRecallChunkImportKey(
   chunk: Pick<ChatMemoryRecallExportChunk, "content" | "firstMessageAt" | "lastMessageAt">,
@@ -567,6 +610,7 @@ function formatPeekTrackerContextBlock(args: {
   chatMeta: Record<string, unknown>;
   chatEnableAgents: boolean;
   activeAgentIds: string[];
+  characterFieldsOff: readonly CharacterTrackerField[];
 }): string | null {
   return buildCommittedTrackerContextBlock({
     chatEnableAgents: args.chatEnableAgents,
@@ -575,6 +619,7 @@ function formatPeekTrackerContextBlock(args: {
     beholderState: args.beholderState,
     chatMetadata: args.chatMeta,
     wrapFormat: args.wrapFormat,
+    characterFieldsOff: args.characterFieldsOff,
   });
 }
 
@@ -611,8 +656,10 @@ async function buildPersonaSnapshotForChat(
   const charactersStore = createCharactersStorage(app.db);
   if (!chat) return null;
   const identity = await resolveChatUserIdentity(charactersStore, chat);
-  if (!identity) return null;
+  return identity ? personaSnapshotFromIdentity(identity) : null;
+}
 
+function personaSnapshotFromIdentity(identity: ChatUserIdentity) {
   return {
     personaId: identity.id,
     source: identity.source,
@@ -826,9 +873,9 @@ async function buildNewChatCardVariableDefaults(
  * card declares (#7434).
  *
  * Card fields can hold `{{relationshipToUser}}`, which only resolves when that
- * name exists as a chat variable. The Roleplay setup wizard asks the questions
- * and writes the real answers, but a chat can also be created without it (Quick
- * Start, the conversation wizard, start-from-card). Seeding the defaults here
+ * name exists as a chat variable. The Roleplay and Conversation setup wizards ask
+ * the questions and write the real answers, but a chat can also be created
+ * without them (Quick Start, start-from-card). Seeding the defaults here
  * means such a chat shows something sensible instead of the literal tag.
  *
  * Seeding is skipped for any name the chat already has, and a free-text
@@ -1535,7 +1582,10 @@ export async function chatsRoutes(app: FastifyInstance) {
 
   // Create chat
   app.post("/", chatResourceRequestOptions, async (req, reply) => {
-    const input = createChatSchema.parse(req.body);
+    const { playerCardId, ...parsedInput } = createChatSchema.parse(req.body);
+    const player = await playerCardWrite(app.db, req.body, playerCardId);
+    if ("error" in player) return reply.status(400).send({ error: player.error });
+    const input = { ...parsedInput, ...player.fields };
     if (input.characterIds.includes(PROFESSOR_MARI_ID)) {
       return reply.status(400).send({ error: "Professor Mari is only available from the Home screen." });
     }
@@ -1544,6 +1594,9 @@ export async function chatsRoutes(app: FastifyInstance) {
     }
     if (input.personaCharacterId && !(await isValidCharacterIdentity(app.db, input.personaCharacterId))) {
       return reply.status(400).send({ error: "Selected character identity is invalid or unavailable." });
+    }
+    if (input.mode === "game" && !(await isGamePlayerCard(app.db, chatPlayerCardId(input)))) {
+      return reply.status(400).send({ error: "Only a card from Personas can be the Game player." });
     }
     const body = req.body as Record<string, unknown>;
     let chat = await storage.create(
@@ -1578,11 +1631,14 @@ export async function chatsRoutes(app: FastifyInstance) {
 
   // Update chat
   app.patch<{ Params: { id: string } }>("/:id", chatResourceRequestOptions, async (req, reply) => {
-    const data = partialInput(createChatSchema).parse(req.body);
+    const { playerCardId, ...parsedData } = partialInput(createChatSchema).parse(req.body);
     const existing = await storage.getById(req.params.id);
     if (!existing || isHomeProfessorMariChat(existing)) {
       return notFound(reply, "Chat not found");
     }
+    const player = await playerCardWrite(app.db, req.body, playerCardId);
+    if ("error" in player) return reply.status(400).send({ error: player.error });
+    const data = { ...parsedData, ...player.fields };
     if (data.characterIds?.includes(PROFESSOR_MARI_ID) && !hasProfessorMariCharacter(existing)) {
       return reply.status(400).send({ error: "Professor Mari is only available from the Home screen." });
     }
@@ -1600,6 +1656,18 @@ export async function chatsRoutes(app: FastifyInstance) {
         return reply.status(409).send({ error: "Add or remove room characters from Players." });
       }
     }
+    // A Game reads its player from `personaId`. A chat turning into one whose played character has moved to
+    // Personas since is refiled there, so that card can play it (#10015, D5).
+    if (
+      data.mode === "game" &&
+      existing.mode !== "game" &&
+      data.personaId === undefined &&
+      data.personaCharacterId === undefined &&
+      existing.personaCharacterId
+    ) {
+      const card = await createCharactersStorage(app.db).getById(existing.personaCharacterId);
+      if (card?.library === "persona") Object.assign(data, chatPlayerFields(card));
+    }
     const nextPersonaCharacterId =
       data.personaCharacterId === undefined ? existing.personaCharacterId : data.personaCharacterId;
     if ((data.mode ?? existing.mode) === "game" && nextPersonaCharacterId) {
@@ -1609,6 +1677,19 @@ export async function chatsRoutes(app: FastifyInstance) {
       if (!(await isValidCharacterIdentity(app.db, data.personaCharacterId))) {
         return reply.status(400).send({ error: "Selected character identity is invalid or unavailable." });
       }
+    }
+    // A new player pick, or a chat turning into a Game, must name a card from Personas. A Game whose player was
+    // moved to Characters since keeps playing until either changes.
+    const touchesPlayer = data.personaId !== undefined || data.personaCharacterId !== undefined;
+    const nextPlayer = touchesPlayer
+      ? chatPlayerCardId({ personaId: data.personaId, personaCharacterId: data.personaCharacterId })
+      : chatPlayerCardId(existing);
+    if (
+      (data.mode ?? existing.mode) === "game" &&
+      (touchesPlayer || (data.mode !== undefined && data.mode !== existing.mode)) &&
+      !(await isGamePlayerCard(app.db, nextPlayer))
+    ) {
+      return reply.status(400).send({ error: "Only a card from Personas can be the Game player." });
     }
     let roleplayTrackerCharacterIdsToSeed: string[] = [];
     // Characters added to an existing chat need the same card-variable defaults
@@ -2864,24 +2945,29 @@ export async function chatsRoutes(app: FastifyInstance) {
     );
   });
 
-  // Export memory-recall chunks for this chat so they can be imported into another chat.
-  app.get<{ Params: { id: string } }>("/:id/memories/export", async (req, reply) => {
-    const chat = await storage.getById(req.params.id);
-    if (!chat) return notFound(reply, "Chat not found");
-
-    const chunks = await app.db
+  /** A chat's Memory Recall chunks in story order, for its Memory Recall export and its native chat file. */
+  const listMemoryRecallChunks = (chatId: string) =>
+    app.db
       .select({
         content: memoryChunks.content,
         embedding: memoryChunks.embedding,
         embeddingSpaceId: memoryChunks.embeddingSpaceId,
         messageCount: memoryChunks.messageCount,
+        sourceChatId: memoryChunks.sourceChatId,
         firstMessageAt: memoryChunks.firstMessageAt,
         lastMessageAt: memoryChunks.lastMessageAt,
         createdAt: memoryChunks.createdAt,
       })
       .from(memoryChunks)
-      .where(eq(memoryChunks.chatId, req.params.id))
+      .where(eq(memoryChunks.chatId, chatId))
       .orderBy(memoryChunks.firstMessageAt);
+
+  // Export memory-recall chunks for this chat so they can be imported into another chat.
+  app.get<{ Params: { id: string } }>("/:id/memories/export", async (req, reply) => {
+    const chat = await storage.getById(req.params.id);
+    if (!chat) return notFound(reply, "Chat not found");
+
+    const chunks = await listMemoryRecallChunks(req.params.id);
 
     const payload: ChatMemoryRecallExportPayload = {
       sourceChat: {
@@ -2979,9 +3065,7 @@ export async function chatsRoutes(app: FastifyInstance) {
         existingKeys.add(key);
       }
 
-      for (let i = 0; i < rowsToInsert.length; i += MEMORY_RECALL_IMPORT_BATCH_SIZE) {
-        await app.db.insert(memoryChunks).values(rowsToInsert.slice(i, i + MEMORY_RECALL_IMPORT_BATCH_SIZE));
-      }
+      await insertMemoryChunks(app.db, rowsToInsert);
 
       if (replace && existingChunkIds.length > 0) {
         for (let i = 0; i < existingChunkIds.length; i += MEMORY_RECALL_IMPORT_BATCH_SIZE) {
@@ -3116,11 +3200,15 @@ export async function chatsRoutes(app: FastifyInstance) {
   }>("/:chatId/messages/:messageId", async (req, reply) => {
     const message = await storage.getMessage(req.params.messageId);
     if (!message || message.chatId !== req.params.chatId) return notFound(reply, "Message not found");
-    const trashed =
-      req.query.trash === "false" || !(await chatUsesMessageTrash(req.params.chatId))
-        ? []
-        : await messageTrashStore.trashMessages(req.params.chatId, [req.params.messageId]);
-    if (trashed.length === 0) await storage.removeMessage(req.params.messageId);
+    // Advanced Memory is pruned with the messages, whether they go to the trash or not (#10270).
+    const trashed = await createAdvancedMemoryService(app.db).deleteMessages(req.params.chatId, async () => {
+      const trashed =
+        req.query.trash === "false" || !(await chatUsesMessageTrash(req.params.chatId))
+          ? []
+          : await messageTrashStore.trashMessages(req.params.chatId, [req.params.messageId]);
+      if (trashed.length === 0) await storage.removeMessage(req.params.messageId);
+      return trashed;
+    });
     return reply.send({ trashed: trashed.length > 0, trashedCount: trashed.length });
   });
 
@@ -3131,10 +3219,13 @@ export async function chatsRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: "messageIds array is required" });
     }
     const ids = messageIds.filter((id): id is string => typeof id === "string");
-    const trashed = (await chatUsesMessageTrash(req.params.chatId))
-      ? await messageTrashStore.trashMessages(req.params.chatId, ids)
-      : [];
-    if (trashed.length === 0) await storage.removeMessages(ids, req.params.chatId);
+    const trashed = await createAdvancedMemoryService(app.db).deleteMessages(req.params.chatId, async () => {
+      const trashed = (await chatUsesMessageTrash(req.params.chatId))
+        ? await messageTrashStore.trashMessages(req.params.chatId, ids)
+        : [];
+      if (trashed.length === 0) await storage.removeMessages(ids, req.params.chatId);
+      return trashed;
+    });
     return reply.send({ trashed: trashed.length > 0, trashedCount: trashed.length });
   });
 
@@ -3414,17 +3505,13 @@ export async function chatsRoutes(app: FastifyInstance) {
     }
 
     const { scope, sourcePersonaId, sourcePersonaSource } = parsed.data;
-    if (!chat.personaId && !chat.personaCharacterId) {
+    // The chat's player card, from either library (#10015, D5): a persona moved to Characters still counts.
+    const playerId = chatPlayerCardId(chat);
+    if (!playerId) {
       return reply.status(400).send({ error: "Select a persona before updating historical messages." });
     }
-    if (chat.personaId) {
-      const personas = await createCharactersStorage(app.db).listPersonas();
-      if (!personas.some((persona) => persona.id === chat.personaId)) {
-        return reply.status(400).send({ error: "Selected persona is invalid or unavailable." });
-      }
-    }
-    if (chat.personaCharacterId && !(await isValidCharacterIdentity(app.db, chat.personaCharacterId))) {
-      return reply.status(400).send({ error: "Selected character identity is invalid or unavailable." });
+    if (!(await createCharactersStorage(app.db).getById(playerId))) {
+      return reply.status(400).send({ error: "Selected persona is invalid or unavailable." });
     }
     return withAvatarFileLifecycleLock(async () => {
       const targetSnapshot = await buildPersonaSnapshotForChat(app, chat);
@@ -4097,14 +4184,7 @@ export async function chatsRoutes(app: FastifyInstance) {
             personaName = identity.name;
             personaDescription = cardPromptText(identity.description);
 
-            personaFields = {
-              example: cardPromptText(identity.mesExample),
-              personality: cardPromptText(identity.personality),
-              scenario: cardPromptText(identity.scenario),
-              backstory: cardPromptText(identity.backstory),
-              appearance: cardPromptText(identity.appearance),
-              publicFace: cardPromptText(identity.publicFace),
-            };
+            personaFields = personaPromptFields(identity);
           }
 
           const personaStats = (() => {
@@ -4530,6 +4610,7 @@ export async function chatsRoutes(app: FastifyInstance) {
             personaName,
             personaDescription,
             personaFields,
+            sendPersonaPublicFace: sendsPersonaPublicFace(chatMode, chatMeta, { impersonate: false }),
             personaStats,
             chatMessages: mappedMessages,
             chatSummary: activeChatSummary,
@@ -4641,6 +4722,7 @@ export async function chatsRoutes(app: FastifyInstance) {
                   publicFace: cardPromptText(charData.extensions?.publicFace),
                   example: cardPromptText(charData.mes_example),
                   systemPrompt: cardPromptText(charData.system_prompt),
+                  outfit: activeWardrobeOutfitText(charData),
                 },
               };
               const resolveCharacterMacros = (value: string) => resolveMacros(value, characterMacroContext);
@@ -4724,54 +4806,71 @@ export async function chatsRoutes(app: FastifyInstance) {
               // covered persona is not injected twice. [PR #5583]
               const alreadyInPrompt = (text: string) =>
                 !!text.trim() && allContent.includes(text.split("\n")[0]!.trim().slice(0, 80));
-              if (personaDescription && !alreadyInPrompt(personaDescription))
-                fieldParts.push(wrapContent(resolvePromptMacros(personaDescription), "description", wrapFormat, 2));
-              if (personaFields.personality && !alreadyInPrompt(personaFields.personality))
-                fieldParts.push(
-                  wrapContent(resolvePromptMacros(personaFields.personality), "personality", wrapFormat, 2),
-                );
-              if (personaFields.backstory && !alreadyInPrompt(personaFields.backstory))
-                fieldParts.push(wrapContent(resolvePromptMacros(personaFields.backstory), "backstory", wrapFormat, 2));
-              if (personaFields.appearance && !alreadyInPrompt(personaFields.appearance))
-                fieldParts.push(
-                  wrapContent(resolvePromptMacros(personaFields.appearance), "appearance", wrapFormat, 2),
-                );
-              // Use actual resolved leaves, not raw preset references: disabled or
-              // unselected branches must still receive the fallback.
-              // ponytail: whitespace/case matching covers wrappers and case macros;
-              // other content transforms would need emitted-field provenance.
-              const normalizedContent = allContent
-                .split("\n")
-                .map((line) => line.trim())
-                .join("\n")
-                .normalize("NFC")
-                .toLowerCase()
-                .toUpperCase()
-                .normalize("NFC");
-              const exampleAlreadyInPrompt = (example: string) => {
-                const normalizedExample = example
+              const personaPublicFace = sendsPersonaPublicFace(chatMode, chatMeta, { impersonate: false })
+                ? resolveMacros(personaFields.publicFace ?? "", {
+                    ...promptMacroContext,
+                    variables: assembled.macroVariables,
+                    agentData: assembled.macroAgentData,
+                  }).trim()
+                : "";
+              if (personaPublicFace) {
+                // The Persona marker sends the escaped face; a preset section using {{personaPublicFace}} sends it as written.
+                const alreadySent =
+                  contentIncludesWholeText(allContent, sanitizePromptLeaf(personaPublicFace, wrapFormat)) ||
+                  contentIncludesWholeText(allContent, personaPublicFace);
+                if (!alreadySent) fieldParts.push(wrapContent(personaPublicFace, "public_face", wrapFormat, 2));
+              } else {
+                if (personaDescription && !alreadyInPrompt(personaDescription))
+                  fieldParts.push(wrapContent(resolvePromptMacros(personaDescription), "description", wrapFormat, 2));
+                if (personaFields.personality && !alreadyInPrompt(personaFields.personality))
+                  fieldParts.push(
+                    wrapContent(resolvePromptMacros(personaFields.personality), "personality", wrapFormat, 2),
+                  );
+                if (personaFields.backstory && !alreadyInPrompt(personaFields.backstory))
+                  fieldParts.push(
+                    wrapContent(resolvePromptMacros(personaFields.backstory), "backstory", wrapFormat, 2),
+                  );
+                if (personaFields.appearance && !alreadyInPrompt(personaFields.appearance))
+                  fieldParts.push(
+                    wrapContent(resolvePromptMacros(personaFields.appearance), "appearance", wrapFormat, 2),
+                  );
+                // Use actual resolved leaves, not raw preset references: disabled or
+                // unselected branches must still receive the fallback.
+                // ponytail: whitespace/case matching covers wrappers and case macros;
+                // other content transforms would need emitted-field provenance.
+                const normalizedContent = allContent
                   .split("\n")
                   .map((line) => line.trim())
                   .join("\n")
-                  .trim()
                   .normalize("NFC")
                   .toLowerCase()
                   .toUpperCase()
                   .normalize("NFC");
-                return !!normalizedExample && normalizedContent.includes(normalizedExample);
-              };
-              const hasEmittedPersonaExample = assembled.resolvedPersonaExamples.some(exampleAlreadyInPrompt);
-              if (!hasEmittedPersonaExample) {
-                const resolvedPersonaExample = resolveMacros(personaFields.example ?? "", {
-                  ...promptMacroContext,
-                  variables: assembled.macroVariables,
-                  agentData: assembled.macroAgentData,
-                });
-                if (resolvedPersonaExample && !exampleAlreadyInPrompt(resolvedPersonaExample))
-                  fieldParts.push(wrapContent(resolvedPersonaExample, "example_dialogue", wrapFormat, 2));
+                const exampleAlreadyInPrompt = (example: string) => {
+                  const normalizedExample = example
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .join("\n")
+                    .trim()
+                    .normalize("NFC")
+                    .toLowerCase()
+                    .toUpperCase()
+                    .normalize("NFC");
+                  return !!normalizedExample && normalizedContent.includes(normalizedExample);
+                };
+                const hasEmittedPersonaExample = assembled.resolvedPersonaExamples.some(exampleAlreadyInPrompt);
+                if (!hasEmittedPersonaExample) {
+                  const resolvedPersonaExample = resolveMacros(personaFields.example ?? "", {
+                    ...promptMacroContext,
+                    variables: assembled.macroVariables,
+                    agentData: assembled.macroAgentData,
+                  });
+                  if (resolvedPersonaExample && !exampleAlreadyInPrompt(resolvedPersonaExample))
+                    fieldParts.push(wrapContent(resolvedPersonaExample, "example_dialogue", wrapFormat, 2));
+                }
+                if (personaFields.scenario && !alreadyInPrompt(personaFields.scenario))
+                  fieldParts.push(wrapContent(resolvePromptMacros(personaFields.scenario), "scenario", wrapFormat, 2));
               }
-              if (personaFields.scenario && !alreadyInPrompt(personaFields.scenario))
-                fieldParts.push(wrapContent(resolvePromptMacros(personaFields.scenario), "scenario", wrapFormat, 2));
               // Include enabled RPG attributes
               if (personaStats?.rpgStats?.enabled) {
                 fieldParts.push(
@@ -4800,11 +4899,12 @@ export async function chatsRoutes(app: FastifyInstance) {
             impersonateBlockAgents: false,
           });
           if (chatEnableAgents && activeAgentIds.length > 0) {
-            const [gameSnapshot, beholderRun] = await Promise.all([
+            const [gameSnapshot, beholderRun, characterFieldsOff] = await Promise.all([
               readGameSnapshot(),
               activeAgentIds.includes("beholder")
                 ? createAgentsStorage(app.db).getLastSuccessfulRunByType("beholder", req.params.id)
                 : Promise.resolve(null),
+              loadCharacterTrackerFieldsOff(createAgentsStorage(app.db)),
             ]);
             const snap = projectGameSnapshotLocation(gameSnapshot, ownerSpatialProjection);
             const contextBlock = formatPeekTrackerContextBlock({
@@ -4814,6 +4914,7 @@ export async function chatsRoutes(app: FastifyInstance) {
               chatMeta,
               chatEnableAgents,
               activeAgentIds,
+              characterFieldsOff,
             });
 
             if (contextBlock) {
@@ -4903,27 +5004,56 @@ export async function chatsRoutes(app: FastifyInstance) {
     },
   );
 
-  /** A deleted swipe leaves a game's record of that turn's tellings (#6774) counted as the message's
-   *  swipes are. The swipe is gone either way, so a failure here drops the record rather than leave
-   *  it pointing at the wrong tellings. */
-  const forgetInventoryTelling = async (
-    chatId: string,
-    messageId: string,
-    removed: number,
-    wasShown: boolean,
-    shown: number,
-  ) => {
-    try {
-      await removeGameInventoryTelling(app.db, chatId, messageId, removed, wasShown, shown);
-    } catch (err) {
-      logger.error(err, "[chats] Could not update the inventory for swipe %d of %s", removed, messageId);
-      // Without the record a later telling adds on top instead of starting the turn again, which
-      // is how every turn behaved before it; stale indexes could show the wrong telling's stacks.
-      await storage
-        .patchMetadata(chatId, { gameInventoryTurn: null })
-        .catch((clearErr) => logger.error(clearErr, "[chats] Could not drop the inventory record of %s", messageId));
+  /**
+   * #9999: deleting swipe `from` of a message renumbers the swipes after it, so agents still working for that swipe or
+   * a later one would write their lore under a number that is gone or now names another swipe. They are cancelled,
+   * and the delete waits (a bounded while) for them to unwind, so a write already on its way lands before the refs are
+   * renumbered and moves with them. A request still in activeGenerations is not one of them: a reply not saved yet has
+   * no swipe, and Conversation and Game requests run their agents there until they end. The delete is refused then
+   * (false), as generate refuses a second request, after the same wait for one already stopped. It is refused too
+   * while an agent retry has read the chat but not yet named its swipe (its numbers would be the ones before the
+   * delete), and when a cancelled run is still registered after the wait (its write could still land after the
+   * renumbering).
+   */
+  const cancelAgentRunsFromSwipe = async (chatId: string, messageId: string, from: number) => {
+    const { activeGenerations, activeAgentRuns } = app as unknown as {
+      activeGenerations?: Map<string, { abortController: AbortController }>;
+      activeAgentRuns?: Map<
+        string,
+        Set<{
+          abortController: AbortController;
+          messageId: string | null;
+          swipeIndex: number | null;
+          targetPending?: boolean;
+        }>
+      >;
+    };
+    const stopped = activeGenerations?.get(chatId);
+    let deadline = performance.now() + CANCELLED_AGENT_RUN_WAIT_MS;
+    while (
+      stopped?.abortController.signal.aborted &&
+      activeGenerations?.get(chatId) === stopped &&
+      performance.now() < deadline
+    ) {
+      await sleep(100);
     }
+    if (activeGenerations?.has(chatId)) return false;
+    if ([...(activeAgentRuns?.get(chatId) ?? [])].some((run) => run.targetPending)) return false;
+    const cancelled = [...(activeAgentRuns?.get(chatId) ?? [])].filter(
+      (run) => run.messageId === messageId && (run.swipeIndex ?? 0) >= from,
+    );
+    for (const run of cancelled) {
+      logger.info("[agents] Cancelling work for %s:%d before deleting swipe %d", messageId, run.swipeIndex ?? 0, from);
+      run.abortController.abort();
+    }
+    deadline = performance.now() + CANCELLED_AGENT_RUN_WAIT_MS;
+    while (cancelled.some((run) => activeAgentRuns?.get(chatId)?.has(run)) && performance.now() < deadline) {
+      await sleep(100);
+    }
+    return !cancelled.some((run) => activeAgentRuns?.get(chatId)?.has(run));
   };
+  const generationRunning = (reply: FastifyReply) =>
+    reply.status(409).send({ error: "Wait for the current generation or agents to finish before deleting a swipe." });
 
   // Delete a swipe without deleting the parent message
   app.delete<{ Params: { chatId: string; messageId: string; index: string } }>(
@@ -4936,6 +5066,11 @@ export async function chatsRoutes(app: FastifyInstance) {
 
       // One at a time with swipe switches, since both move which telling a game's inventory follows.
       return withChatSwipeSelectionQueue(req.params.chatId, async () => {
+        // The chat's queue, generation check and agent runs only cover the message when it is this chat's.
+        const previous = await storage.getMessage(req.params.messageId);
+        if (!previous || previous.chatId !== req.params.chatId) {
+          return notFound(reply, "Message not found");
+        }
         const swipes = await storage.getSwipes(req.params.messageId);
         if (swipes.length <= 1) {
           return reply.status(400).send({ error: "Cannot delete the last remaining swipe" });
@@ -4946,19 +5081,14 @@ export async function chatsRoutes(app: FastifyInstance) {
           return notFound(reply, "Swipe not found");
         }
 
-        const previous = await storage.getMessage(req.params.messageId);
+        if (!(await cancelAgentRunsFromSwipe(req.params.chatId, req.params.messageId, index))) {
+          return generationRunning(reply);
+        }
+        // Storage moves every per-swipe record with the swipes, the game's inventory tellings included.
         const updated = await storage.removeSwipe(req.params.messageId, index);
         if (!updated) {
           return notFound(reply, "Message not found");
         }
-
-        await forgetInventoryTelling(
-          req.params.chatId,
-          req.params.messageId,
-          index,
-          (previous?.activeSwipeIndex ?? 0) === index,
-          updated.activeSwipeIndex ?? 0,
-        );
         return updated;
       });
     },
@@ -4985,14 +5115,12 @@ export async function chatsRoutes(app: FastifyInstance) {
 
         // Descending indexes keep the selected swipe stable until lower rows are
         // removed, after which the existing removal path shifts it safely to 0.
-        let shown = message.activeSwipeIndex ?? 0;
+        if (!(await cancelAgentRunsFromSwipe(req.params.chatId, req.params.messageId, keepIndex === 0 ? 1 : 0))) {
+          return generationRunning(reply);
+        }
         for (const swipe of [...swipes].sort((a: any, b: any) => b.index - a.index)) {
           if (swipe.index === keepIndex) continue;
-          const updated = await storage.removeSwipe(req.params.messageId, swipe.index);
-          if (!updated) continue;
-          const wasShown = shown === swipe.index;
-          shown = updated.activeSwipeIndex ?? 0;
-          await forgetInventoryTelling(req.params.chatId, req.params.messageId, swipe.index, wasShown, shown);
+          await storage.removeSwipe(req.params.messageId, swipe.index);
         }
         return storage.getMessage(req.params.messageId);
       });
@@ -5002,46 +5130,16 @@ export async function chatsRoutes(app: FastifyInstance) {
   // Set active swipe
   app.put<{ Params: { chatId: string; messageId: string } }>(
     "/:chatId/messages/:messageId/active-swipe",
-    async (req) => {
+    async (req, reply) => {
       const { index } = req.body as { index: number };
       return withChatSwipeSelectionQueue(req.params.chatId, async () => {
-        const previous = await storage.getMessage(req.params.messageId);
-        const updated = await storage.setActiveSwipe(req.params.messageId, index);
-        // A Game Mode inventory follows the telling that is shown, as long as nothing changed it since
-        // the telling left it (#6774). Only a game that remembers a turn has anything to switch.
-        if (updated && previous && (previous.activeSwipeIndex ?? 0) !== index) {
-          try {
-            const chat = await storage.getById(req.params.chatId);
-            let meta: Record<string, unknown> = {};
-            try {
-              meta = typeof chat?.metadata === "string" ? JSON.parse(chat.metadata) : (chat?.metadata ?? {});
-            } catch {
-              meta = {};
-            }
-            // Null when the stacks changed since that telling: then they are left as the player has
-            // them, on purpose. Only a failure to read or save lands in the catch.
-            if (readGameInventoryTurn(meta.gameInventoryTurn)?.messageId === req.params.messageId) {
-              await switchGameInventoryTelling(
-                app.db,
-                req.params.chatId,
-                req.params.messageId,
-                previous.activeSwipeIndex ?? 0,
-                index,
-              );
-            }
-          } catch (err) {
-            // The inventory could not follow, so the telling is put back rather than shown without it,
-            // unless the player has picked another one since, which is theirs to keep.
-            logger.error(err, "[chats] Could not switch the inventory to swipe %d of %s", index, req.params.messageId);
-            const now = await storage.getMessage(req.params.messageId).catch(() => null);
-            if ((now?.activeSwipeIndex ?? 0) === index) {
-              await storage.setActiveSwipe(req.params.messageId, previous.activeSwipeIndex ?? 0).catch((restoreErr) => {
-                logger.error(restoreErr, "[chats] Could not put swipe %s back", req.params.messageId);
-              });
-            }
-            throw err;
-          }
+        // The chat's queue only covers the message when it is this chat's.
+        const message = await storage.getMessage(req.params.messageId);
+        if (!message || message.chatId !== req.params.chatId) {
+          return notFound(reply, "Message not found");
         }
+        // Storage switches what follows the shown swipe, the game's inventory included (#6774).
+        const updated = await storage.setActiveSwipe(req.params.messageId, index);
         return updated;
       });
     },
@@ -5325,7 +5423,9 @@ export async function chatsRoutes(app: FastifyInstance) {
       metadata,
       collectExportJournalNpcNames(metadata, charNameMap),
     );
-    const persona = await buildPersonaSnapshotForChat(app, chat);
+    // One read of the player for the snapshot and the prompt fields, so {{personaOutfit}} reads like generation's.
+    const exportIdentity = await resolveChatUserIdentity(createCharactersStorage(app.db), chat);
+    const persona = exportIdentity ? personaSnapshotFromIdentity(exportIdentity) : null;
     // A game's world travels as its snapshot (worldgen W11), so the imported game plays in the same world.
     const worldSnapshotText = chat.mode === "game" ? await createGameWorldSnapshotsStorage(app.db).raw(chat.id) : null;
     // A stored snapshot that does not read is left out, so the rest of the chat still exports.
@@ -5348,12 +5448,7 @@ export async function chatsRoutes(app: FastifyInstance) {
       characterIds: exportCharacterIds,
       personaName: persona?.name ?? "User",
       personaDescription: cardPromptText(persona?.description),
-      personaFields: {
-        personality: cardPromptText(persona?.personality),
-        scenario: cardPromptText(persona?.scenario),
-        backstory: cardPromptText(persona?.backstory),
-        appearance: cardPromptText(persona?.appearance),
-      },
+      personaFields: exportIdentity ? personaPromptFields(exportIdentity) : undefined,
       groupScenarioOverrideText:
         typeof metadata.groupScenarioText === "string" && metadata.groupScenarioText.trim()
           ? metadata.groupScenarioText.trim()
@@ -5465,6 +5560,20 @@ export async function chatsRoutes(app: FastifyInstance) {
       chat.mode === "roleplay" && !range
         ? await createAdvancedMemoryService(app.db).exportTransferRecords(chat.id, exportedMessages)
         : [];
+    // Memory Recall's chunks go as text, and the importing install makes their vectors. An excerpt leaves them out.
+    const memoryRecallChunks = range
+      ? []
+      : (await listMemoryRecallChunks(chat.id)).map(
+          ({ content, messageCount, sourceChatId, firstMessageAt, lastMessageAt, createdAt }) =>
+            ({
+              content,
+              messageCount,
+              firstMessageAt,
+              lastMessageAt,
+              createdAt,
+              ...(sourceChatId ? { sourceChatId } : {}),
+            }) satisfies ChatTranscriptMemoryChunk,
+        );
     const lines: string[] = [
       JSON.stringify({
         user_name: persona?.name ?? "User",
@@ -5480,7 +5589,12 @@ export async function chatsRoutes(app: FastifyInstance) {
                 ...jsonlMetadata,
                 mode: chat.mode,
                 spatialContextHistory,
+                // The cast by id and name, so an import, here or on another install, links the same characters.
+                ...(chat.mode === "roleplay"
+                  ? { characters: charIds.map((id) => ({ id, name: charNameMap.get(id) ?? "" })) }
+                  : {}),
                 ...(advancedMemoryTransfer.length ? { advancedMemoryTransfer } : {}),
+                ...(memoryRecallChunks.length ? { memoryRecallChunks } : {}),
                 ...(worldSnapshot !== undefined ? { gameWorldSnapshot: worldSnapshot } : {}),
               },
             },
@@ -5841,12 +5955,11 @@ export async function chatsRoutes(app: FastifyInstance) {
       }
       settingsToKeep.gameWidgetState = restoreBranchHudLists(sourceMeta, sourceMessagesToCopy);
     }
-    const inheritedSourceEntries = sourceSummaryEntries.filter((entry) => {
-      if (!entry.messageIds?.length || !entry.messageIds.every((id) => copiedSourceMessageIds.has(id))) return false;
-      if (entry.rangeEndIndex && entry.rangeEndIndex > sourceMessagesToCopy.length) return false;
-      if (entry.hiddenMessageIds && !entry.hiddenMessageIds.every((id) => entry.messageIds!.includes(id))) return false;
-      return entry.hiddenMessageIds?.every((id) => copiedSourceMessageIds.has(id)) ?? true;
-    });
+    const inheritedSourceEntries = chatSummaryEntriesWithin(
+      sourceSummaryEntries,
+      copiedSourceMessageIds,
+      sourceMessagesToCopy.length,
+    );
     const inheritedHiddenIds = new Set(
       inheritedSourceEntries.flatMap((entry) => entry.hiddenMessageIds ?? entry.messageIds ?? []),
     );
@@ -6039,6 +6152,12 @@ export async function chatsRoutes(app: FastifyInstance) {
         ? { lastAutomaticSummaryMessageId: inheritedLastAutomaticSummaryMessageId }
         : {}),
     });
+    try {
+      await createCharactersStorage(app.db).copyCardFieldAlternativePicks(sourceChat.id, newChat.id);
+    } catch (err) {
+      // The branch itself is whole; only its alternative picks fall back to the original fields.
+      logger.error(err, "Failed to copy Card Field Alternative picks while branching chat");
+    }
     // Fix updatedAt: createMessage sets the chat's updatedAt to each message's
     // (preserved) timestamp, so after the loop the branched chat's updatedAt is
     // the last source message's original time. Reset it to now so the branch

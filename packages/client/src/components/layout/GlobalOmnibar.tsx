@@ -131,7 +131,7 @@ import { cn } from "../../lib/utils";
 import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
 import { useChatStore } from "../../stores/chat.store";
 import { useSidecarStore } from "../../stores/sidecar.store";
-import { useUIStore } from "../../stores/ui.store";
+import { selectFloatInFront, selectSettingsInView, useUIStore } from "../../stores/ui.store";
 import { InlineGhostText } from "../ui/InlineGhostText";
 import {
   getCommandCenterCategoryVisual,
@@ -165,8 +165,10 @@ import {
 } from "./omnibar/OmnibarChrome";
 import { buildOmnibarPreviewActions } from "./omnibar/omnibar-preview-actions";
 import { createOmnibarKeyHandlers } from "./omnibar/omnibar-keyboard";
+import { zapMariHome } from "../../lib/zap-home";
 import { MariCompanionResizeHandle, MariSheetHandle, useMariCompanion } from "./omnibar/use-mari-companion";
 import { MariFloatResizeHandles, useMariFloat } from "./omnibar/use-mari-float";
+import { FloatZonePreview } from "../ui/FloatZonePreview";
 import { useOmnibarEntityRows } from "./omnibar/use-omnibar-entity-rows";
 import { useOmnibarMessageSearch } from "./omnibar/use-omnibar-message-search";
 import { useOmnibarScreenContext } from "./omnibar/use-omnibar-screen-context";
@@ -395,17 +397,29 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
   const openAgentCatalog = useUIStore((state) => state.openAgentCatalog);
   const activeChat = useChatStore((state) => state.activeChat);
   const activeChatId = useChatStore((state) => state.activeChatId);
-  const openCharacterId = useUIStore((state) => state.characterDetailId);
-  const activeEditorField = useUIStore((state) => state.activeEditorField);
+  // Where you are: a floating Settings only while you use it (#10004).
+  const settingsPanelVisible = useUIStore(selectSettingsInView);
+  const panelInFront = useUIStore(selectFloatInFront);
+  const editorBehind = panelInFront !== null;
+  // While you use a floating Settings it sits in front of an open editor (#10004): the omnibar's rows, the arrival
+  // and Prof. Mari's context leave the editor and its field out until you press back in it.
+  const characterDetailId = useUIStore((state) => state.characterDetailId);
+  const editorField = useUIStore((state) => state.activeEditorField);
   const lastAppError = useUIStore((state) => state.lastAppError);
-  const openPersonaId = useUIStore((state) => state.personaDetailId);
-  const openLorebookId = useUIStore((state) => state.lorebookDetailId);
-  const openPresetId = useUIStore((state) => state.presetDetailId);
-  const openConnectionId = useUIStore((state) => state.connectionDetailId);
-  const openAgentId = useUIStore((state) => state.agentDetailId);
+  const personaDetailId = useUIStore((state) => state.personaDetailId);
+  const lorebookDetailId = useUIStore((state) => state.lorebookDetailId);
+  const presetDetailId = useUIStore((state) => state.presetDetailId);
+  const connectionDetailId = useUIStore((state) => state.connectionDetailId);
+  const agentDetailId = useUIStore((state) => state.agentDetailId);
+  const openCharacterId = editorBehind ? null : characterDetailId;
+  const activeEditorField = editorBehind ? null : editorField;
+  const openPersonaId = editorBehind ? null : personaDetailId;
+  const openLorebookId = editorBehind ? null : lorebookDetailId;
+  const openPresetId = editorBehind ? null : presetDetailId;
+  const openConnectionId = editorBehind ? null : connectionDetailId;
+  const openAgentId = editorBehind ? null : agentDetailId;
   const settingsTab = useUIStore((state) => state.settingsTab);
   const settingsTargetControlId = useUIStore((state) => state.settingsTargetControlId);
-  const settingsPanelVisible = useUIStore((state) => state.rightPanelOpen && state.rightPanel === "settings");
   const agentCatalogOpen = useUIStore((state) => state.agentCatalogOpen);
 
   const { idleGreeting, categoryLabels, chatModeLabels, filterLabels, groupLabels, contextLabels } = useOmnibarLabels(
@@ -413,6 +427,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
     activeChatId,
   );
   const { characterNameById, personaById, connectionById, data } = useOmnibarEntityRows({
+    activeChat,
     chats: chats.data,
     characters: characters.data,
     personas: personas.data,
@@ -438,6 +453,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
     openPersonaId,
     openPresetId,
     settingsPanelVisible,
+    panelInFront,
     settingsTab,
     settingsTargetControlId,
     ranking,
@@ -1051,7 +1067,8 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
     if (!nonModal && dialog && !dialog.contains(document.activeElement)) {
       dialog.querySelector<HTMLElement>("textarea, input, button")?.focus();
     }
-    if (reduceMotion || !dialog) return;
+    // Torn off mid-drag (#10021), she is already under the pointer and pops in there (use-snap-float).
+    if (reduceMotion || !dialog || float.dragging) return;
     // Search, her centred window and her floating window are one dialog in different places: it moves and grows
     // from one to the other (Float, Dock back, Back to Search, ⌘J), like the centred search grows into her window.
     const from = wasFloat ? float.drawn : float.active ? searchRectRef.current : null;
@@ -1078,7 +1095,18 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
       ],
       { duration: 200, easing: "ease-out" },
     );
-  }, [nonModal, float.active, float.drawn, reduceMotion]);
+  }, [nonModal, float.active, float.drawn, float.dragging, reduceMotion]);
+  // #10139: while she or search is a modal, the app's ambient loops under the backdrop hold still (styles/mari.css,
+  // styles/globals.css). A flag on <html>, not body:has(): a :not() inside :has() re-styled the whole page on every
+  // keystroke.
+  useEffect(() => {
+    if (nonModal) return;
+    const root = document.documentElement;
+    root.dataset.marinaraOmnibarModal = "true";
+    return () => {
+      delete root.dataset.marinaraOmnibarModal;
+    };
+  }, [nonModal]);
   // K6: fire once per open, the first time the results pane actually paints
   // (opening straight into Mari's pane has no results list to time).
   useLayoutEffect(() => {
@@ -1953,7 +1981,8 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
     result ? (currentResultById.get(result.id) ?? null) : null;
   // Always show the detail panel for whatever result is currently selected.
   const previewResult = resolveCurrentResult(activeResult ?? null);
-  const previewDetail = usePreviewDetail(previewResult);
+  // #10090: no preview shows on Mari's surface, and its dwell timer re-rendered this whole dialog mid-reveal.
+  const previewDetail = usePreviewDetail(mariSurface ? null : previewResult);
 
   // The row already runs its Enter action, so the expansion offers only the others
   // (D3): an "Edit character" chip under a row whose Enter edits is the same door twice.
@@ -2061,6 +2090,13 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
     ) : null;
 
   const setCompanionDocked = useUIStore((state) => state.setMariCompanionDocked);
+  // #10240: closed by hand (her X, Escape from inside her window, a click beside her), Prof. Mari goes back into the
+  // top bar the way the pull brought her out. Search closes as before.
+  const closeByHand = () => {
+    const dialog = dialogRef.current;
+    if (mariSurface && dialog) zapMariHome(dialog, onClose);
+    else onClose();
+  };
   // Companion mode is not a dialog: no focus trap, and Escape closes her only from inside her panel.
   const closeCompanionOnEscape = (event: React.KeyboardEvent<HTMLDivElement>) => {
     // An IME cancels its composition with Escape: that key is not the panel's.
@@ -2068,7 +2104,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
       return;
     event.preventDefault();
     event.stopPropagation();
-    onClose();
+    closeByHand();
   };
   const { onInputKeyDown, trapFocus } = createOmnibarKeyHandlers({
     panelRef,
@@ -2128,7 +2164,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={reduceMotion ? { duration: 0 } : { duration: 0.12, ease: "easeOut" }}
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+      onMouseDown={(event) => event.target === event.currentTarget && closeByHand()}
       onKeyDown={(event) => {
         // React bubbles keys from overlays portaled out of her window (the image lightbox and its model picker,
         // #9387) up to here. They belong to that overlay: Escape there must not close her, nor Tab pull focus back.
@@ -2186,8 +2222,14 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
           {mariSurface ? t("commandCenter.workTitle", "Professor Mari") : t("omnibar.title", "Search Marinara")}
         </h2>
         <header
-          className="relative z-50 shrink-0 overflow-visible pt-[env(safe-area-inset-top)]"
-          onPointerDown={float.active || companionShape === "panel" ? float.onHeaderPointerDown : undefined}
+          // A pull from her centred window (#10021) must not turn into a page pan on a touch screen at desktop width.
+          className={cn(
+            "relative z-50 shrink-0 overflow-visible pt-[env(safe-area-inset-top)]",
+            float.pullable && "touch-none",
+          )}
+          onPointerDown={
+            float.active || float.pullable || companionShape === "panel" ? float.onHeaderPointerDown : undefined
+          }
         >
           <div
             className={cn(
@@ -2356,7 +2398,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
             {mariSurface ? <OmnibarSettingsButton open={settingsOpen} onOpen={() => openSettings()} /> : null}
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeByHand}
               aria-label={t("common.close", "Close")}
               className="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--accent)] sm:size-9"
             >
@@ -2505,9 +2547,7 @@ export function GlobalOmnibarDialog({ onClose }: { onClose: () => void }) {
 
       {float.active ? <MariFloatResizeHandles onResizePointerDown={float.onResizePointerDown} /> : null}
       {/* Where a drag would snap her, drawn under her window while she is held over that edge. use-mari-float moves it. */}
-      {float.active ? (
-        <div ref={float.previewRef} aria-hidden="true" data-shown="false" className="mari-float-zone-preview" />
-      ) : null}
+      {float.active ? <FloatZonePreview ref={float.previewRef} className="mari-float-zone-preview" /> : null}
 
       <AnimatePresence>
         {fieldFlight ? (

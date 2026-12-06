@@ -26,7 +26,9 @@ import { seedDefaultGameAssets } from "./db/seed-game-assets.js";
 import { seedDefaultRegexScripts } from "./db/seed-regex.js";
 import { buildAssetManifest, ensureAssetDirs } from "./services/game/asset-manifest.service.js";
 import { recoverGalleryImages } from "./services/storage/gallery-recovery.js";
+import { sweepAbandonedGeneratedImages } from "./services/image/generated-image-files.js";
 import { createLibraryFoldersStorage } from "./services/storage/library-folders.storage.js";
+import { reconcileCardLibraryFolders } from "./services/storage/card-library-folders.js";
 import { migrateCharacterExtendedDescriptionsToLorebooks } from "./services/lorebook/extended-descriptions-migration.js";
 import { migrateTtsSettingsToAudioConnection } from "./services/connections/tts-audio-connection-migration.js";
 import { migrateGenerativeAudioConnections } from "./services/connections/generative-audio-connection-migration.js";
@@ -272,6 +274,12 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
     app.log.warn(error, "Preset folder cleanup did not complete; it will retry next startup");
   }
   try {
+    // A card move that stopped between its folder rename and its library write (#10015, D4a).
+    await startup.phase("migrate.card-library-folders", () => reconcileCardLibraryFolders(db));
+  } catch (error) {
+    app.log.warn(error, "Card folder repair did not complete; it will retry next startup");
+  }
+  try {
     await startup.phase("migrate.tts-audio", () => migrateTtsSettingsToAudioConnection(db));
   } catch (error) {
     app.log.warn(error, "TTS audio-connection migration did not complete; it will retry next startup");
@@ -310,7 +318,10 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
   }
 
   // ── Recover orphaned gallery images (files on disk without DB records) ──
-  await startup.phase("gallery.recover", () => recoverGalleryImages(db));
+  await startup.phase("gallery.recover", async () => {
+    await sweepAbandonedGeneratedImages();
+    await recoverGalleryImages(db);
+  });
 
   // Legacy extension payloads and any out-of-band code changes are retained as
   // disabled drafts. Execution always requires approval of the exact hash.

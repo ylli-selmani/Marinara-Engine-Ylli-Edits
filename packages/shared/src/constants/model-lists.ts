@@ -301,6 +301,17 @@ export function isOpenAIGpt62OrLaterModel(model: string): boolean {
   );
 }
 
+/**
+ * GPT-5.6 and later, every tier (GPT-6.1 Terra and versions not listed yet included). On OpenRouter these read the
+ * prompt cache only at a request's own breakpoints (https://openrouter.ai/docs/guides/best-practices/prompt-caching).
+ * Caching only: isOpenAIGpt6Model also gates sampling and reasoning rules.
+ */
+export function isOpenAIGpt56OrLaterModel(model: string): boolean {
+  return /^(?:openai\/)?gpt-(?:5\.(?:[6-9]|[1-9]\d)|(?:[6-9]|[1-9]\d)(?:\.\d+)?)(?:$|[-:])/u.test(
+    capabilityModelId(model),
+  );
+}
+
 export function isOpenAIGpt6Model(model: string): boolean {
   return /^(?:openai\/)?gpt-6(?:-(?:astra|sol|luna)|\.1-sol|\.2-(?:sol|astra))(?:$|[-:])/u.test(
     capabilityModelId(model),
@@ -712,6 +723,10 @@ export const CLAUDE_SUBSCRIPTION_MODELS: KnownModel[] = [
   { id: "claude-fable-5-2", name: "Claude Fable 5.2", context: 1000000, maxOutput: 128000 },
   { id: "claude-fable-5-1", name: "Claude Fable 5.1", context: 1000000, maxOutput: 128000 },
   { id: "claude-fable-5", name: "Claude Fable 5", context: 1000000, maxOutput: 128000 },
+  // Verified organizations only; an account without access gets Claude Code's own error.
+  { id: "claude-mythos-5-2", name: "Claude Mythos 5.2 (limited access)", context: 1000000, maxOutput: 128000 },
+  { id: "claude-mythos-5-1", name: "Claude Mythos 5.1 (limited access)", context: 1000000, maxOutput: 128000 },
+  { id: "claude-mythos-5", name: "Claude Mythos 5 (limited access)", context: 1000000, maxOutput: 128000 },
   { id: "claude-opus-4-8", name: "Claude Opus 4.8", context: 1000000, maxOutput: 128000 },
   { id: "claude-opus-4-7", name: "Claude Opus 4.7", context: 1000000, maxOutput: 128000 },
   { id: "claude-opus-4-6", name: "Claude Opus 4.6", context: 1000000, maxOutput: 128000 },

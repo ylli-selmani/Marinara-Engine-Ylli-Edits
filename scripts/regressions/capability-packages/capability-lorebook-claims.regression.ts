@@ -1,5 +1,5 @@
 /**
- * Capability API 1.839: a package that injects some lorebooks itself claims them for a chat, and the Engine's scan
+ * Capability API 1.849: a package that injects some lorebooks itself claims them for a chat, and the Engine's scan
  * skips them however they are attached (global here), the World Maps `current_location` entries included. Claims
  * only apply when the caller passes the chat id, die with the package's registration, and a broken or async
  * resolver claims nothing.
@@ -178,7 +178,7 @@ try {
   assert.match(workingMessages[0]!.content, /Compendium picks\./);
   releaseWorking();
 
-  // 1.839: a contributor sees which message a swipe replaces, and where the chat is on its World Maps map.
+  // 1.849: a contributor sees which message a swipe replaces, and where the chat is on its World Maps map.
   const projection = {
     kind: "owner" as const,
     chatId: "chat-claims",
@@ -217,7 +217,7 @@ try {
   releaseSeeing();
   releaseClaim();
 
-  // 1.840 providers use Engine placement, not a second prompt-context block.
+  // 1.850 providers use Engine placement, not a second prompt-context block.
   assert.ok(supportedCapabilityApi.major === 1 && supportedCapabilityApi.minor >= 840);
   const chatId = "placement-chat";
   const meta = { mode: "roleplay", excludedLorebookIds: [] as string[] };
@@ -379,7 +379,7 @@ try {
     previewOnly: true,
     activeLorebookIds: [],
     excludedLorebookIds: [managed.id],
-    capabilityLorebookContext: { capabilityContext: meta, userExcludedLorebookIds: [] },
+    capabilityLorebookContext: { mode: "roleplay", capabilityContext: meta, userExcludedLorebookIds: [] },
   };
   assert.deepEqual(
     extractPresetOutletNames([
@@ -641,7 +641,7 @@ try {
         chatId,
         characterIds: [],
         entryStateOverrides: { [court.id]: { enabled: false } },
-        capabilityProvider: { capabilityContext: meta, userExcludedLorebookIds: [] },
+        capabilityProvider: { mode: "roleplay", capabilityContext: meta, userExcludedLorebookIds: [] },
       })
     ).totalEntries,
     0,
@@ -679,7 +679,7 @@ try {
         chatId,
         activeLorebookIds: [],
         forcedEntriesOnly: true,
-        capabilityProvider: { capabilityContext: meta, userExcludedLorebookIds: [] },
+        capabilityProvider: { mode: "roleplay", capabilityContext: meta, userExcludedLorebookIds: [] },
       })
     ).totalEntries,
     0,
@@ -687,7 +687,10 @@ try {
   );
   assert.equal(seenProviderRequests.length, callsBeforeExact, "exact player selections do not call providers");
   const callsBeforeOtherChat = seenProviderRequests.length;
-  await processLorebooks(db, [], null, { chatId: "other-chat", capabilityProvider: { capabilityContext: meta } });
+  await processLorebooks(db, [], null, {
+    chatId: "other-chat",
+    capabilityProvider: { mode: "roleplay", capabilityContext: meta },
+  });
   assert.equal(seenProviderRequests.length, callsBeforeOtherChat, "no matching per-chat claim means no provider call");
 
   // One failed provider restores only its claimed books; a healthy empty provider keeps its books claimed.
@@ -727,6 +730,7 @@ try {
   });
   const failureReport = await collectCapabilityLorebookContributions({
     chatId,
+    mode: "roleplay",
     chatMeta: meta,
     characterIds: [],
     activeLorebookIds: [],
@@ -762,6 +766,7 @@ try {
   });
   const overlapFailed = await collectCapabilityLorebookContributions({
     chatId,
+    mode: "roleplay",
     chatMeta: meta,
     characterIds: [],
     activeLorebookIds: [],
@@ -774,6 +779,7 @@ try {
   releaseProvider = register(() => ({ entries: [], handledLorebookIds: [] }));
   const overlapUnhandled = await collectCapabilityLorebookContributions({
     chatId,
+    mode: "roleplay",
     chatMeta: meta,
     characterIds: [],
     activeLorebookIds: [],

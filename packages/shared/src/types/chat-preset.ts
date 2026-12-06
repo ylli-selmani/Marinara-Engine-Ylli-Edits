@@ -261,6 +261,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "cardCssMode", // How character card styles apply
   "colorInlineNames", // Colour character names in message text
   "colorPersonaInlineNames", // Colour the persona's names in message text
+  "personaPublicFaceEnabled", // Send the persona's Public Face in place of its card
   "scopedRegexMode", // Which scoped regex scripts run
   // Group chats
   "groupChatMode", // Merged or individual narration
@@ -295,6 +296,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "roleplayCommandNoticeDisplay", // How roleplay command notices are shown under messages
   "roleplayCommandToggles", // Which Roleplay commands are on
   "roleplaySoundConnectionId", // Connection for sound effects
+  "roleplaySoundSource", // Sound cues from the Game Assets library only, or the library and then generation
   "roleplayIllustrateInline", // Illustrate command images shown where the command was written
   // Agents
   "enableAgents", // Agents on or off

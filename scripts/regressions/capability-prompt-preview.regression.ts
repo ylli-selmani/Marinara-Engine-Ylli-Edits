@@ -178,7 +178,7 @@ try {
           "Preview and generation honor chat and audience boundaries",
         );
       }
-      // 1.839: only the preview says `preview`, so packages record nothing for it; everything else matches.
+      // 1.849: only the preview says `preview`, so packages record nothing for it; everything else matches.
       const { preview: previewFlag, ...previewRequest } = calls[0] ?? {};
       const { preview: generationFlag, ...generationRequest } = calls[1] ?? {};
       assert.equal(previewFlag, true, "The preview tells contributors it is a preview");

@@ -17,8 +17,8 @@ import {
   type PlanUsage,
 } from "@marinara-engine/shared";
 import type { RemoteConnectionModel } from "../lib/connection-model-selection";
-import { queryOptions, useIsMutating, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { notifyManager, queryOptions, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ApiError, api, isRequestTimeoutError, requestTimeoutSignal } from "../lib/api-client";
 import { useUIStore } from "../stores/ui.store";
 import type { LocalServer } from "../lib/local-servers";
@@ -115,6 +115,7 @@ export type CreateConnectionPayload = {
   isDefault?: boolean;
   fallbackForMain?: boolean;
   useForRandom?: boolean;
+  randomWeight?: number;
   defaultForAgents?: boolean;
   fallbackForAgents?: boolean;
   enableCaching?: boolean;
@@ -178,7 +179,45 @@ export const CONNECTION_SAVE_MUTATION_KEY = [...connectionKeys.all, "save"] as c
 
 /** True while a Model save, pin or job Model pick, including its refetches, is still running anywhere in the app. */
 export function useIsConnectionSaving() {
-  return useIsMutating({ mutationKey: CONNECTION_SAVE_MUTATION_KEY }) > 0;
+  const qc = useQueryClient();
+  // The mutation cache tells its own subscribers at once; useIsMutating hears a zero-delay timer later, which a busy
+  // page runs late. Until then a window's Done and Close stayed on after the tap that started a pick: Done there ran
+  // before the pick was recorded and threw its new Model away, or the buttons switched off under the click (#10105).
+  // It turns off on React Query's notify tick, though, which is when the data a save refetched reaches components.
+  // Turning off at once let the Jobs page re-sort before a moved job's new place arrived, and the job lost focus.
+  const store = useMemo(() => {
+    const isSaving = () => qc.isMutating({ mutationKey: CONNECTION_SAVE_MUTATION_KEY }) > 0;
+    let saving = isSaving();
+    return {
+      get: () => saving,
+      subscribe: (onChange: () => void) => {
+        const show = () => {
+          saving = isSaving();
+          onChange();
+        };
+        // Only the newest event publishes: an older scheduled "done" would otherwise run after a later save started
+        // and ended, before that save's refetched list reached the page (review of #10110).
+        let latest = 0;
+        const update = () => {
+          const turn = ++latest;
+          if (isSaving()) return show();
+          notifyManager.schedule(() => {
+            if (turn === latest) show();
+          });
+        };
+        // A save that started or ended between the render and this subscription.
+        update();
+        const unsubscribe = qc.getMutationCache().subscribe(update);
+        return () => {
+          // A callback still queued when the subscription ends never publishes: it could clear the flag during the
+          // next subscription's save, before that save's list arrives (review of #10110).
+          latest += 1;
+          unsubscribe();
+        };
+      },
+    };
+  }, [qc]);
+  return useSyncExternalStore(store.subscribe, store.get);
 }
 
 export function useUpdateConnection() {
@@ -270,6 +309,8 @@ export function useDeleteConnection() {
       // Connection: refetch rather than clear the cached Model, which would drop that pick.
       qc.invalidateQueries({ queryKey: chatKeys.list() });
       qc.invalidateQueries({ queryKey: [...chatKeys.all, "detail"] });
+      // The TTS settings say whether the narrator's own source can still read (#9970), and it can be this Model.
+      qc.invalidateQueries({ queryKey: ["tts", "config"] });
     },
   });
 }
@@ -294,6 +335,8 @@ export type AccessCheck =
       reachable: boolean;
       /** The server's own policy refused the address. */
       blocked?: boolean;
+      /** The server env flag that allows this private/local address, when applicable. */
+      blockedFlag?: string;
       /** The provider answered 429 or 5xx: busy, not a wrong address. */
       transient?: boolean;
       keyOk: boolean | null;

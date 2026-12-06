@@ -2,6 +2,7 @@ import { currentRoomGeneration } from "../multiplayer/generation-policy.js";
 import { normalizeTextForMatch } from "@marinara-engine/shared";
 
 import { logger } from "../../lib/logger.js";
+import { withCharacterUpdateQueue } from "../storage/characters.storage.js";
 import { stripConversationPromptTimestamps } from "../conversation/transcript-sanitize.js";
 import {
   type CharacterCommand,
@@ -13,11 +14,13 @@ import {
 type CharactersStore = {
   getById(id: string): Promise<{ data: unknown } | null>;
   list(): Promise<Array<{ id: string; data: unknown }>>;
+  /** The chat's own cards from either library (#10015, D4c). Optional for test stores. */
+  getByIds?(ids: string[]): Promise<Array<{ id: string; data: unknown }>>;
   update(id: string, data: Record<string, unknown>): Promise<unknown>;
 };
 
 type ChatsStore = {
-  getById(id: string): Promise<{ connectedChatId?: unknown } | null>;
+  getById(id: string): Promise<{ connectedChatId?: unknown; characterIds?: unknown } | null>;
   createInfluence(
     sourceChatId: string,
     targetChatId: string,
@@ -31,6 +34,18 @@ type ChatsStore = {
     opts?: { allowRoomKeys?: readonly ["multiplayerCharacterMemories"] },
   ): Promise<unknown>;
 };
+
+function parseIdList(value: unknown): string[] {
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+}
 
 type CharacterMemory = {
   from: string;
@@ -119,7 +134,20 @@ async function handleMemoryCommand(
     return;
   }
 
-  const allCharsList = await args.chars.list();
+  // The library plus this chat's cast, so a cast card moved to Personas can still receive the memory.
+  let allCharsList = await args.chars.list();
+  if (args.chars.getByIds) {
+    const listed = new Set(allCharsList.map((character) => character.id));
+    const castIds = parseIdList((await args.chats.getById(args.chatId))?.characterIds);
+    const unlisted = castIds.filter((id) => !listed.has(id));
+    if (unlisted.length > 0) allCharsList.push(...(await args.chars.getByIds(unlisted)));
+    // The chat's own cast first, so a same-name card elsewhere in the library never takes its memory.
+    const cast = new Set(castIds);
+    allCharsList = [
+      ...allCharsList.filter((character) => cast.has(character.id)),
+      ...allCharsList.filter((character) => !cast.has(character.id)),
+    ];
+  }
   const targetChar = allCharsList.find((character) => {
     const data = parseRecord(character.data);
     return typeof data?.name === "string" && normalizeTextForMatch(data.name) === targetName;
@@ -131,20 +159,27 @@ async function handleMemoryCommand(
   }
 
   const targetData = parseRecord(targetChar.data) ?? {};
-  const extensions = { ...(parseRecord(targetData.extensions) ?? {}) };
-  const memories = Array.isArray(extensions.characterMemories)
-    ? ([...extensions.characterMemories] as CharacterMemory[])
-    : [];
+  // Re-read and write on the card's update queue: the list above can be stale, and a card save that lands
+  // between this read and the write would otherwise be overwritten.
+  await withCharacterUpdateQueue(targetChar.id, async () => {
+    const latest = await args.chars.getById(targetChar.id);
+    if (!latest) return;
+    const latestData = parseRecord(latest.data) ?? {};
+    const extensions = { ...(parseRecord(latestData.extensions) ?? {}) };
+    const memories = Array.isArray(extensions.characterMemories)
+      ? ([...extensions.characterMemories] as CharacterMemory[])
+      : [];
 
-  memories.push({
-    from: srcCharName,
-    fromCharId: args.characterId ?? "",
-    summary: command.summary,
-    createdAt: new Date().toISOString(),
+    memories.push({
+      from: srcCharName,
+      fromCharId: args.characterId ?? "",
+      summary: command.summary,
+      createdAt: new Date().toISOString(),
+    });
+
+    extensions.characterMemories = memories;
+    await args.chars.update(targetChar.id, { extensions });
   });
-
-  extensions.characterMemories = memories;
-  await args.chars.update(targetChar.id, { extensions });
 
   const targetDisplayName =
     typeof targetData.name === "string" && targetData.name.trim() ? targetData.name : targetChar.id;

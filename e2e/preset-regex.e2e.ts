@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { openEditorSection } from "./editor-sections";
 import { chooseOption } from "./select-field";
 import { seedUIState } from "./ui-state-fixture";
 
@@ -26,17 +27,8 @@ async function openPreset(page: Page, id: string) {
     useUIStore.getState().openPresetDetail(presetId);
   }, id);
   const editor = page.locator(".mari-editor-shell");
-  const compact = editor.getByRole("button", { name: "Editor sections", exact: true });
   await expect(editor.locator(".mari-editor-title-input")).toBeVisible();
-  if (await compact.isVisible()) {
-    await compact.click();
-    await editor.getByRole("menuitemradio", { name: "Regex", exact: true }).click();
-  } else {
-    await editor
-      .getByRole("navigation", { name: "Editor sections" })
-      .getByRole("button", { name: "Regex", exact: true })
-      .click();
-  }
+  await openEditorSection(page, "Regex");
   return editor;
 }
 
@@ -64,7 +56,8 @@ test("preset regex tab saves defaults, reuses the regex editor, and preserves ex
     const editor = await openPreset(page, preset.id);
     await chooseOption(page, editor.getByRole("combobox", { name: "Scoped regex default", exact: true }), "Exclusive");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(editor.getByText("Changes saved", { exact: true })).toBeVisible();
+    await expect(editor.locator(".mari-editor-status")).toHaveAttribute("data-state", "saved");
+    await expect(editor.locator(".mari-editor-status")).toBeVisible();
     await expect
       .poll(async () => (await (await request.get(`/api/prompts/${preset.id}`)).json()).scopedRegexMode)
       .toBe("exclusive");
@@ -129,7 +122,8 @@ test("preset regex tab saves defaults, reuses the regex editor, and preserves ex
       )
       .toEqual(["other-preset"]);
     await expect(editor.getByRole("button", { name: "Remove Regex preset fixture", exact: true })).toHaveCount(0);
-    await editor.getByRole("button", { name: "Save regex script", exact: true }).click();
+    // Saved: nothing is left to save.
+    await expect(editor.getByRole("button", { name: "Save regex script", exact: true })).toBeDisabled();
     await editor.getByRole("button", { name: /^Back to/ }).click();
     await expect(page.locator("[data-preset-regex]")).toBeVisible();
     await expect(editor.getByRole("button", { name: "Existing scoped fixture" })).toHaveCount(0);
@@ -374,12 +368,15 @@ test("regex library folders pause chat display and bulk toggles keep each script
       ["true", experimental!.order, true],
       ["true", outside!.order, false],
     ]);
+    // The server saves before the page fetches the list again and enables the bulk buttons, so wait for the rows.
+    await expect(folder.getByText("Paused by folder", { exact: true })).toHaveCount(2);
     await bulk.getByRole("button", { name: "Disable selected", exact: true }).click();
     await expect.poll(scriptState).toEqual([
       ["false", format!.order, true],
       ["false", experimental!.order, true],
       ["true", outside!.order, false],
     ]);
+    await expect(folder.getByText("Paused by folder", { exact: true })).toHaveCount(0);
     const rejected = await request.put("/api/regex-scripts/enabled", {
       data: { scriptIds: [format!.id, "missing-script-id"], enabled: true },
     });
@@ -493,11 +490,14 @@ test("function library folders pause offered tools and bulk toggles keep each fu
       [true, true],
       [true, true],
     ]);
+    // The server saves before the page fetches the list again and enables the bulk buttons, so wait for the rows.
+    await expect(folder.getByText("Paused by folder", { exact: true })).toHaveCount(2);
     await bulk.getByRole("button", { name: "Disable selected", exact: true }).click();
     await expect.poll(toolState).toEqual([
       [false, true],
       [false, true],
     ]);
+    await expect(folder.getByText("Paused by folder", { exact: true })).toHaveCount(0);
     const rejected = await request.put("/api/custom-tools/enabled", {
       data: { toolIds: [alpha!.id, "missing-tool-id"], enabled: true },
     });

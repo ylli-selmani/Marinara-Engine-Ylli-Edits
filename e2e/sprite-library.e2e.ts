@@ -1,6 +1,7 @@
 import { expect, test, request as createRequest, type CDPSession, type Page, type Locator } from "@playwright/test";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { isSpriteImageFile } from "../packages/client/src/lib/sprite-folder-import.js";
+import { openEditorSection } from "./editor-sections.js";
 import { chooseOption } from "./select-field.js";
 import { isolateSyncedUISettings, seedUIState } from "./ui-state-fixture.js";
 
@@ -42,14 +43,10 @@ test("sprite metadata stays optional and folder moves work without dragging", as
   );
   const rejectedDirectory = info.outputPath("rejected-import");
   const emptyDirectory = info.outputPath("empty-import");
-  const brokenCatalogDirectory = info.outputPath("broken-catalog-import");
   mkdirSync(rejectedDirectory, { recursive: true });
   mkdirSync(emptyDirectory, { recursive: true });
-  mkdirSync(brokenCatalogDirectory, { recursive: true });
   writeFileSync(`${rejectedDirectory}/rejected.png`, png);
   writeFileSync(`${emptyDirectory}/notes.txt`, "No images");
-  writeFileSync(`${brokenCatalogDirectory}/grin.png`, png);
-  writeFileSync(`${brokenCatalogDirectory}/catalog.json`, "{broken");
   for (const persona of [false, true]) {
     const ownersPath = persona ? "/api/characters/personas" : "/api/characters";
     const created = await request.post(ownersPath, {
@@ -93,14 +90,7 @@ test("sprite metadata stays optional and folder moves work without dragging", as
       });
       const openSprites = async () => {
         await page.goto("/");
-        const sections = page.getByRole("button", { name: "Editor sections", exact: true });
-        await expect(sections.or(page.getByRole("button", { name: "Images", exact: true })).first()).toBeVisible({
-          timeout: 45000,
-        });
-        if (await sections.isVisible()) {
-          await sections.click();
-          await page.getByRole("menuitemradio", { name: "Images", exact: true }).click();
-        } else await page.getByRole("button", { name: "Images", exact: true }).click();
+        await openEditorSection(page, "Images", { timeout: 45000 });
         // Sprites sit inside the Images tab since #9191; jump to them so the lazy section loads.
         await page
           .locator('[data-editor-section="images"]')
@@ -121,10 +111,8 @@ test("sprite metadata stays optional and folder moves work without dragging", as
       }
       metadata = "ok";
       await openSprites();
-      const moving = persona
-        ? library.getByRole("button", { name: "Move sprite", exact: true })
-        : library.getByRole("button", { name: "Preview sad", exact: true });
-      await moving.press("Enter");
+      // Both libraries render the shared CardSpritesTab, so the folder move lives in the sprite's preview.
+      await library.getByRole("button", { name: "Preview sad", exact: true }).press("Enter");
       const dialog = page.getByRole("dialog").last();
       const folder = dialog.getByRole("combobox", { name: "Folder", exact: true });
       await expect(folder).toBeEnabled();
@@ -151,48 +139,19 @@ test("sprite metadata stays optional and folder moves work without dragging", as
       await library.getByRole("searchbox").fill("missing");
       await expect(library.getByText("No sprites match this search.", { exact: true })).toBeVisible();
       await library.getByRole("searchbox").fill("sad");
-      if (persona) {
-        await library.getByRole("button", { name: "Delete", exact: true }).press("Enter");
-        await page
-          .getByRole("dialog")
-          .last()
-          .getByRole("button", { name: /^Delete All Expressions$/iu })
-          .click();
-        await expect.poll(async () => (await (await request.get(path)).json()).length).toBe(0);
-      }
       await page.route(`**${path}`, (route) =>
         route.request().method() === "POST"
           ? route.fulfill({ status: 409, json: { error: "The label already exists" } })
           : route.continue(),
       );
-      if (persona) await library.locator("input[webkitdirectory]").setInputFiles(rejectedDirectory);
-      else await importCharacterImages(page, library, rejectedDirectory);
+      await importCharacterImages(page, library, rejectedDirectory);
       await expect(
         page.locator('[data-sonner-toast][data-type="error"]').filter({ hasText: "The label already exists" }),
       ).toBeVisible();
-      if (persona) await library.locator("input[webkitdirectory]").setInputFiles(emptyDirectory);
-      else await importCharacterImages(page, library, emptyDirectory);
+      await importCharacterImages(page, library, emptyDirectory);
       await expect(
-        page.locator(`[data-sonner-toast][data-type="${persona ? "warning" : "error"}"]`).filter({
-          hasText: persona ? "No supported sprite images were found." : "Drop image files to upload",
-        }),
+        page.locator('[data-sonner-toast][data-type="error"]').filter({ hasText: "Drop image files to upload" }),
       ).toBeVisible();
-      if (persona) {
-        await page.unroute(`**${path}`);
-        await library.locator("input[webkitdirectory]").setInputFiles(brokenCatalogDirectory);
-        await expect(
-          page
-            .locator('[data-sonner-toast][data-type="warning"]')
-            .filter({ hasText: "Folder information could not be read." }),
-        ).toBeVisible();
-        await expect
-          .poll(async () =>
-            (await (await request.get(path)).json()).some(
-              (sprite: { expression: string }) => sprite.expression === "grin",
-            ),
-          )
-          .toBe(true);
-      }
     } finally {
       await page.unroute(`**${path}/catalog`).catch(() => undefined);
       await page.unroute(`**${path}`).catch(() => undefined);
@@ -287,15 +246,8 @@ test("sprite details, folders and bulk tools keep their intended scope", async (
       Object.defineProperty(window, "showSaveFilePicker", { value: undefined, configurable: true });
     }, version);
     await page.goto("/");
-    const sections = page.getByRole("button", { name: "Editor sections", exact: true });
     async function openSprites() {
-      await expect(page.getByRole("button", { name: "Images", exact: true }).or(sections).first()).toBeVisible({
-        timeout: 45000,
-      });
-      if (await sections.isVisible()) {
-        await sections.click();
-        await page.getByRole("menuitemradio", { name: "Images", exact: true }).click();
-      } else await page.getByRole("button", { name: "Images", exact: true }).click();
+      await openEditorSection(page, "Images", { timeout: 45000 });
       // Sprites sit inside the Images tab since #9191; jump to them so the lazy section loads.
       await page
         .locator('[data-editor-section="images"]')

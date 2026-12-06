@@ -2,6 +2,8 @@
 
 This guide covers keeping your accounts and models tidy in the **Connections** panel: collapsing, starring, moving, removing, folders, Shuffle, and export. To add an account, see [Connecting to an AI Provider](connecting-to-a-provider.md).
 
+On a computer, the **Connections** panel can float in its own window. It opens wide enough to show the **Jobs** page, a device or another model list next to the account list. See [Float a panel beside your work](../settings/settings-overview.md#float-a-panel-beside-your-work-computer).
+
 ## The account list
 
 Below the **Jobs** summary, the panel lists your accounts. Each account shows its picture, name, number of models, and address. When something needs your attention, the account says so next to its name: **Off**, **Needs key**, **Low balance** (less than 1 left in its currency), or **No credit left**. When Marinara can read an account's balance or plan usage, it shows them in **Edit account**, under **Usage and balance**. A model row shows the model's picture, its name, and badges such as the job it does (**Main**, **Agents**, **Images**), **Custom settings**, its price, or **Plan** for models included in a subscription. The **Built-in model** card sits under the **Jobs** summary. See [Built-in Model Setup](local-model.md).
@@ -71,6 +73,16 @@ When you move a model, its name, picture, jobs, and chats move with it, and serv
 
 On a computer, you can drag a model row onto a chat to use that model in the chat.
 
+### A model's settings window (computer)
+
+On a computer, a model's settings open in a floating window, not over a dimmed screen. The rest of Marinara stays usable while it is open.
+
+- Drag the window by its header and resize it at its edges. Drop it on the left or right edge of the screen to dock it there, or on the top edge to fill the screen. It opens where you left it, for every model.
+- Open a model from a floating **Connections** window, and that window moves into the sidebar while the settings are open. The list stays there, so you can switch models.
+- Click another model in the list to show its settings instead. If you have unsaved changes, Marinara asks first: **Keep editing**, **Discard**, or **Save & close**.
+- When the window is wide, the settings sit in two columns, so there is less to scroll.
+- **Escape** or the **×** closes it, as before. If the **Connections** window moved into the sidebar, it flies back into its window, open where you had it, and the sidebar shows what it showed before. On a phone, a model's settings still open as a sheet.
+
 ## Folders
 
 Folders group your models, for example **RP** and **Work**. Choose **Group by folder** in **More actions** to show them. A model sits in one folder.
@@ -89,7 +101,19 @@ Shuffle lets a chat pick a different model each time it writes a reply. Use it t
 
 Each reply then picks a random model from your Shuffle pool.
 
-If the model a reply picked fails and **Main** has an **If it fails** model, that model writes the reply instead. A notice names the model that failed and a short reason, such as "key rejected", "rate limited", or "not found". The reply keeps a small **Fallback** label. Tap it, or point at it, to see the same line again.
+### Pick some models more often
+
+Every model in the pool has the same chance unless you give the models weights. Use weights when one model should write most replies and the others should add variety.
+
+1. Open **Settings → Advanced → Features** and turn on **Weighted Shuffle**.
+2. In a chat, open **Model for this chat** and choose **Shuffle**.
+3. Type a weight in the box next to each model in the pool, then press <kbd>Enter</kbd> or click outside the box.
+
+A model's chance is its weight divided by the total of all the weights. With weights 1, 4 and 2, the three models write on average 1, 4 and 2 of every 7 replies. The percentage next to each box shows that share. A model that is waiting for review, or whose account is off or needs a key, shows **Skipped** instead of a percentage, because Shuffle does not pick it. Point at **Skipped** to see why.
+
+A new model starts at 1. A weight can be any number from 0.001 to 1000. A number outside that range changes to the nearest one, so 0 becomes 0.001. A share under 0.1% shows as `<0.1%`. To take a model out of the pool, untick it. When you turn **Weighted Shuffle** off, the weights are kept but not used, and every model has the same chance again.
+
+If the model a reply picked fails and **Main** has an **If it fails** model, that model writes the reply instead. A notice names the model that failed and a short reason, such as "key rejected", "rate limited", or "not found", with the error code when the service sent one. The reply keeps a small **Fallback** label. Tap it, or point at it, to see the same line again.
 
 A pick in **Model for this chat** changes only that chat. To change the model for new chats, set **Main** in the **Jobs** summary.
 

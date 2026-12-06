@@ -36,6 +36,7 @@ import {
   type PromptReaders,
 } from "./card-text.js";
 import { ensureLorebookScan, expandMarker, type MarkerContext } from "./marker-expander.js";
+import type { SwipeOverride } from "../storage/lorebook-provenance.js";
 import { hasSamePromptAudience, mergeAdjacentMessages, squashLeadingSystemMessages } from "./merger.js";
 import { injectAtDepth } from "../lorebook/prompt-injector.js";
 import { MEMORY_RECALL_SLOT_TOKEN, markMemoryRecallOnlyGroup, stripMemoryRecallSlot } from "./memory-recall-slot.js";
@@ -62,6 +63,7 @@ import {
   MAX_REFERENCED_CHARACTERS,
   MAX_REFERENCED_PERSONAS,
   nameReferencedCards,
+  personaScanValues,
   type CardSource,
   type IndividualCardTurns,
   type ReferencedCardBlock,
@@ -179,7 +181,10 @@ export interface AssemblerInput {
     scenario?: string;
     backstory?: string;
     appearance?: string;
+    publicFace?: string;
   };
+  /** #10252: the Persona marker sends the persona's Public Face, when it has one, in place of its card fields. */
+  sendPersonaPublicFace?: boolean;
   /** Raw personaStats data (for rpgStats injection) */
   personaStats?: any;
   /** Chat messages from the DB (user + assistant + narrator etc.) */
@@ -211,6 +216,8 @@ export interface AssemblerInput {
   capabilityLorebookContext?: MarkerContext["capabilityLorebookContext"];
   /** Source agent IDs whose generated lorebooks should be excluded from scanning. */
   excludedLorebookSourceAgentIds?: string[];
+  /** #9999: a regenerate's swipe override for every lorebook read (see SwipeOverride). */
+  swipeOverride?: SwipeOverride;
   /** When true, lorebook markers expand to empty content without scanning global or scoped lorebooks. */
   disableLorebooks?: boolean;
   /** Pre-computed embedding of chat context for semantic lorebook matching. */
@@ -383,6 +390,13 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     }
   });
 
+  // Any Current Wardrobe marker takes `<current_wardrobe>` from its default slot after the history: a visible one
+  // places it, and a hidden one (or one in a hidden group) leaves it out (#10283).
+  const hasCurrentWardrobeMarker = sectionOrder.some((sectionId) => {
+    const section = sectionMap.get(sectionId);
+    return section?.isMarker === "true" && markerTypeOf(section) === "current_wardrobe";
+  });
+
   // Inject choice variable values into variableValues
   // chatChoices is { variableName: value | value[] } — resolve and merge into variables so {{varName}} resolves
   for (const cb of input.choiceBlocks) {
@@ -435,11 +449,12 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       chatSummary ?? "",
       ...input.chatMessages.map((message) => message.content),
     ],
+    swipeOverride: input.swipeOverride,
   });
   // Answered before assembly by the route; every context derived from this one,
   // including each character's in a group block, carries them.
   if (input.decisions) macroCtx.decisions = input.decisions;
-  const personaReferenceSources = Object.values(input.personaFields ?? {}).filter(
+  const personaReferenceSources = personaScanValues(input.personaFields).filter(
     (value): value is string => typeof value === "string",
   );
   const activeCharacterReferenceSources = (macroCtx.characterProfiles ?? []).flatMap((profile) =>
@@ -527,6 +542,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     includeLorebooks: input.disableLorebooks !== true,
     excludedLorebookIds: input.excludedLorebookIds,
     excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds,
+    swipeOverride: input.swipeOverride,
   });
   macroCtx.characterReferences = referencedCharacterContext.references;
   macroCtx.characterReferenceProfiles = referencedCharacterContext.profiles;
@@ -549,6 +565,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     includeLorebooks: input.disableLorebooks !== true,
     excludedLorebookIds: input.excludedLorebookIds,
     excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds,
+    swipeOverride: input.swipeOverride,
   });
   macroCtx.personaReferences = referencedPersonaContext.references;
   macroCtx.personaReferenceProfiles = referencedPersonaContext.profiles;
@@ -616,6 +633,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       includeLorebooks: input.disableLorebooks !== true,
       excludedLorebookIds: input.excludedLorebookIds,
       excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds,
+      swipeOverride: input.swipeOverride,
       maxReferences: remainingReferenceSlots,
     });
     if (Object.keys(extraContext.references).length > 0) {
@@ -647,6 +665,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
       includeLorebooks: input.disableLorebooks !== true,
       excludedLorebookIds: input.excludedLorebookIds,
       excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds,
+      swipeOverride: input.swipeOverride,
       knownPersonaIds: entryCardTurns ? [] : [...addedPersonaCardIds],
       maxReferences: remainingPersonaReferenceSlots,
     });
@@ -697,10 +716,12 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     agentHistoryMessageId: input.agentHistoryMessageId,
     characterIds: input.characterIds,
     lorebookCharacterIds: input.lorebookCharacterIds,
+    wardrobeCharacterIds: input.groupCharacterIds ?? input.characterIds,
     personaId: input.personaId ?? null,
     personaName: input.personaName,
     personaDescription: input.personaDescription,
     personaFields: input.personaFields,
+    sendPersonaPublicFace: input.sendPersonaPublicFace === true,
     personaStats: input.personaStats,
     chatMessages: input.chatMessages,
     lorebookScanMessages: input.lorebookScanMessages,
@@ -716,6 +737,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     capabilityLorebookContext: input.capabilityLorebookContext,
     presetOutletNames,
     excludedLorebookSourceAgentIds: input.excludedLorebookSourceAgentIds ?? [],
+    swipeOverride: input.swipeOverride,
     disableLorebooks: input.disableLorebooks === true,
     chatEmbedding: input.chatEmbedding ?? null,
     semanticEmbeddingsByLorebookId: input.semanticEmbeddingsByLorebookId,
@@ -772,6 +794,7 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
   const usedImageOutlets = new Set<string>();
   let idMacroCardMarkerSection: ResolvedSection | null = null;
   let memoryRecallMarkerPlaced = false;
+  let currentWardrobeMarkerPlaced = false;
   const runtimeAgentTypesUsed = new Set<string>();
 
   for (const sectionId of sectionOrder) {
@@ -830,6 +853,12 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
         resolved,
       );
       continue;
+    }
+
+    // Current Wardrobe marker: only the first visible one holds the block.
+    if (section.isMarker === "true" && markerTypeOf(section) === "current_wardrobe") {
+      if (currentWardrobeMarkerPlaced) continue;
+      currentWardrobeMarkerPlaced = true;
     }
 
     // Outlet macros can appear before a lorebook marker, or without one. Scan
@@ -1009,6 +1038,8 @@ export async function assemblePrompt(input: AssemblerInput): Promise<AssemblerOu
     input.onCharacterPostHistoryResolved,
     markerCtx.impersonatePublicFaces,
     cardTexts,
+    hasCurrentWardrobeMarker ? null : (input.groupCharacterIds ?? input.characterIds),
+    input.lorebookScanMessages ?? input.chatMessages,
   );
   if (characterAdvancedPromptEntries.length > 0) {
     allDepthEntries.push(characterAdvancedPromptEntries);
@@ -1234,7 +1265,8 @@ async function resolveSection(
         markerConfig.type === "agent_data" ||
         markerConfig.type === "world_info_before" ||
         markerConfig.type === "world_info_after" ||
-        markerConfig.type === "lorebook";
+        markerConfig.type === "lorebook" ||
+        markerConfig.type === "current_wardrobe";
       if (contentMacrosResolved) {
         macroOptions = undefined;
       }

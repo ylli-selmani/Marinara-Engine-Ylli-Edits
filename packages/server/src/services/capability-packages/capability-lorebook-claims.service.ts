@@ -107,14 +107,8 @@ export async function collectCapabilityLorebookContributions(
   const failedLorebookIds = new Set<string>();
   const unhandledLorebookIds = new Set<string>();
   const chatMeta = request.chatMeta ?? {};
-  const chatMode =
-    typeof request.mode === "string"
-      ? request.mode
-      : typeof chatMeta.chatMode === "string"
-        ? chatMeta.chatMode
-        : typeof chatMeta.mode === "string"
-          ? chatMeta.mode
-          : "";
+  // The scan's caller always passes the chat's mode (game-lorebook-scope.ts), so nothing is read from chat metadata.
+  const chatMode = request.mode ?? "";
   const claims = request.chatId
     ? collectCapabilityLorebookClaims({
         chatId: request.chatId,

@@ -41,6 +41,11 @@ export function useTTSConfig() {
   });
 }
 
+/** The text to speech settings already loaded, without asking the server. */
+export function getCachedTTSConfig(qc: QueryClient): TTSConfigResponse | undefined {
+  return qc.getQueryData<TTSConfigResponse>(KEYS.config);
+}
+
 function invalidateTTSSettings(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: KEYS.config });
   qc.invalidateQueries({ queryKey: ["tts", "voices"] });
@@ -157,6 +162,17 @@ export function useTTSVoices(source: TTSSource, baseUrl: string, enabled: boolea
     queryKey: KEYS.voices(source, baseUrl, connectionId),
     queryFn: () => api.get<TTSVoicesResponse>("/tts/voices"),
     enabled: enabled && Boolean(baseUrl),
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+}
+
+/** The voices of one Audio connection or the built-in model by its ID, such as the narrator's own source (#9970). */
+export function useTTSSourceVoices(connectionId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["tts", "voices", "by-connection", connectionId] as const,
+    queryFn: () => api.get<TTSVoicesResponse>(`/tts/voices?connectionId=${encodeURIComponent(connectionId)}`),
+    enabled: enabled && Boolean(connectionId),
     staleTime: 5 * 60_000,
     retry: 1,
   });

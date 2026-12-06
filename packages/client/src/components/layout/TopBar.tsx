@@ -23,14 +23,23 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { preloadRightPanel } from "./right-panel-panels";
+import { iconPullFor } from "./PanelFloatHost";
 import { useTranslation } from "react-i18next";
-import { selectSidebarShown, useUIStore } from "../../stores/ui.store";
+import {
+  isFloatPanel,
+  selectPanelFloat,
+  selectPanelInSidebar,
+  selectSidebarShown,
+  useUIStore,
+} from "../../stores/ui.store";
+import { zapSidebarHome } from "../../lib/zap-home";
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
 import { SpotifyMiniPlayer } from "../spotify/SpotifyMiniPlayer";
@@ -116,9 +125,11 @@ const PHONE_OVERFLOW_HIDDEN_CLASS = "max-sm:hidden";
 // UX-16: a touch screen gets 44 px top-bar buttons, the minimum touch target.
 const TOPBAR_COARSE_TARGET_CLASS = "[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11";
 const TOPBAR_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-all hover:bg-[var(--accent)] active:scale-95 ${TOPBAR_COARSE_TARGET_CLASS}`;
-const TOPBAR_PANEL_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-all duration-200 ${TOPBAR_COARSE_TARGET_CLASS}`;
+const TOPBAR_PANEL_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-[background-color,color,box-shadow,opacity] duration-200 ${TOPBAR_COARSE_TARGET_CLASS}`;
 const TOPBAR_ACTIVE_BUTTON_CLASS = "bg-[var(--accent)] shadow-sm";
 const TOPBAR_FORCE_HOVER_CLASS = "bg-[var(--accent)]";
+/** Room kept between Home and the panel buttons when the docks squeeze the top bar (#10024): its gap-2. */
+const TOPBAR_NEED_GAP_PX = 8;
 const TOPBAR_ACCENT_ICON_CLASS = "mari-topbar-accent-icon mari-accent-animated";
 const CHAT_TOPBAR_GRADIENT_ID = "mari-topbar-chats-gradient";
 const HOME_LONG_PRESS_MS = 550;
@@ -136,6 +147,9 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const closeRightPanel = useUIStore((s) => s.closeRightPanel);
   const rightPanel = useUIStore((s) => s.rightPanel);
   const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+  // Lit while Settings is in the sidebar, like the other panel buttons: its floating window leaves it unlit, so the
+  // button reads as that window's home beacon while it is dragged (#10065).
+  const settingsInSidebar = useUIStore((s) => selectPanelInSidebar(s, "settings"));
   // Desktop only: with the sidebar docked on the left, the bar mirrors (panel buttons left, Home right).
   const sidebarOnLeft = useUIStore((s) => s.sidebarSide === "left") && !mobileTopbarNavigation;
   const activeChatId = useChatStore((s) => s.activeChatId);
@@ -219,10 +233,24 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     closeAllDetails();
   }, [closeAllDetails, mobileTopbarNavigation]);
 
-  const handleSidebarClick = useCallback(() => {
-    prepareMobileTopbarNavigation();
-    toggleSidebar();
-  }, [prepareMobileTopbarNavigation, toggleSidebar]);
+  // A click focuses its panel button before it toggles the panel: the pull out of the button (#10048) cancels the press,
+  // so pressing it no longer does, and the panel the click opens takes focus from its focused toggle and gives it back
+  // on close (usePanelKeyboardFocus). A pull swallows its click, so a window moved by its button keeps focus. The More
+  // menu's rows call these without an event.
+  const handleSidebarClick = useCallback(
+    (event?: ReactMouseEvent<HTMLElement>) => {
+      event?.currentTarget.focus({ preventScroll: true });
+      prepareMobileTopbarNavigation();
+      // #10240: closing the chat list in the sidebar, it zaps into this button.
+      if (
+        selectPanelInSidebar(useUIStore.getState(), "chats") &&
+        selectPanelFloat(useUIStore.getState(), "chats").presentation !== "float"
+      )
+        zapSidebarHome("chats", toggleSidebar);
+      else toggleSidebar();
+    },
+    [prepareMobileTopbarNavigation, toggleSidebar],
+  );
 
   const handleOmnibarClick = useCallback(() => {
     prepareMobileTopbarNavigation();
@@ -259,9 +287,18 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const pull = usePullToOpenOmnibar({ onPullStart: clearHomeLongPress, onOpen: handlePullOpen });
 
   const handleRightPanelClick = useCallback(
-    (panel: Parameters<typeof toggleRightPanel>[0]) => {
+    (panel: Parameters<typeof toggleRightPanel>[0], event?: ReactMouseEvent<HTMLElement>) => {
+      event?.currentTarget.focus({ preventScroll: true });
       prepareMobileTopbarNavigation();
-      toggleRightPanel(panel);
+      // #10240: closing the panel shown in the sidebar, it zaps into this button (a floating one closes its window).
+      const ui = useUIStore.getState();
+      if (
+        ui.rightPanelOpen &&
+        ui.rightPanel === panel &&
+        !(isFloatPanel(panel) && selectPanelFloat(ui, panel).presentation === "float")
+      )
+        zapSidebarHome(panel, () => toggleRightPanel(panel));
+      else toggleRightPanel(panel);
     },
     [prepareMobileTopbarNavigation, toggleRightPanel],
   );
@@ -349,7 +386,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       icon: <Settings size={16} />,
       iconClassName: "mari-panel-gradient--settings text-[var(--mari-panel-gradient-start)]",
       label: localize("Settings"),
-      active: rightPanelOpen && rightPanel === "settings",
+      active: settingsInSidebar,
       onSelect: () => handleRightPanelClick("settings"),
     },
   ];
@@ -360,7 +397,22 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     const rightNav = rightNavRef.current;
     if (!header || !leftControls || !rightNav) return;
 
+    // The width its whole row needs, Home and the panel buttons: the docks leave the app's middle at least this
+    // (#10024). 0 while it is hidden, which turns that guard off.
+    const publishNeed = () => {
+      const navWidth = rightNav.getBoundingClientRect().width;
+      const style = getComputedStyle(header);
+      const need =
+        leftControls.getBoundingClientRect().width +
+        navWidth +
+        parseFloat(style.paddingLeft) +
+        parseFloat(style.paddingRight) +
+        TOPBAR_NEED_GAP_PX;
+      useUIStore.getState().setTopbarNeed(navWidth > 0 ? Math.ceil(need) : 0);
+    };
+
     const measureSpotifyFit = () => {
+      publishNeed();
       const desktop = window.matchMedia("(min-width: 768px)").matches;
       setSpotifyDesktopViewport(desktop);
 
@@ -397,6 +449,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", measureSpotifyFit);
+      useUIStore.getState().setTopbarNeed(0);
     };
   }, []);
 
@@ -421,6 +474,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const chatsButton = (
     <button
       onClick={handleSidebarClick}
+      onPointerDown={(event) => iconPullFor("chats")?.(event)}
       aria-pressed={chatsActive}
       data-tour="sidebar-toggle"
       data-topbar-hover-key="chats"
@@ -539,7 +593,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       >
         {chatsButton}
         <button
-          onClick={() => handleRightPanelClick("characters")}
+          onClick={(event) => handleRightPanelClick("characters", event)}
+          onPointerDown={(event) => iconPullFor("characters")?.(event)}
           aria-pressed={isCharactersPanelActive}
           data-tour="panel-characters"
           data-topbar-hover-key="characters"
@@ -571,7 +626,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           return (
             <button
               key={panel}
-              onClick={() => handleRightPanelClick(panel)}
+              onClick={(event) => handleRightPanelClick(panel, event)}
+              onPointerDown={(event) => iconPullFor(panel)?.(event)}
               aria-pressed={isActive}
               data-tour={`panel-${panel}`}
               data-topbar-hover-key={panel}
@@ -600,14 +656,16 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
         {/* Settings */}
         <button
-          onClick={() => handleRightPanelClick("settings")}
+          onClick={(event) => handleRightPanelClick("settings", event)}
+          // Dragged, a floating panel's button hands you its window (#10047); a click still toggles it.
+          onPointerDown={(event) => iconPullFor("settings")?.(event)}
           data-tour="panel-settings"
           data-topbar-hover-key="settings"
-          aria-pressed={rightPanelOpen && rightPanel === "settings"}
+          aria-pressed={settingsInSidebar}
           className={cn(
             TOPBAR_PANEL_BUTTON_CLASS,
             PHONE_OVERFLOW_HIDDEN_CLASS,
-            rightPanelOpen && rightPanel === "settings"
+            settingsInSidebar
               ? cn(TOPBAR_ACTIVE_BUTTON_CLASS, "text-gray-300")
               : cn(
                   "text-[var(--muted-foreground)] hover:text-gray-300",
@@ -617,7 +675,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           title={localize("Settings")}
         >
           <Settings size={15} className={TOPBAR_ACCENT_ICON_CLASS} />
-          {rightPanelOpen && rightPanel === "settings" && (
+          {settingsInSidebar && (
             <span className="absolute -bottom-0.5 left-1/2 h-0.5 w-3 -translate-x-1/2 rounded-full bg-gradient-to-r from-gray-400 to-gray-500" />
           )}
         </button>

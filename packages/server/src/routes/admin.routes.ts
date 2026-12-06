@@ -2,7 +2,7 @@
 // Routes: Admin (clear data, maintenance)
 // ──────────────────────────────────────────────
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { eq, inArray, like, ne } from "../db/file-query.js";
+import { and, eq, inArray, like, ne } from "../db/file-query.js";
 import { readFileSync } from "fs";
 import { readdir, rm, unlink, writeFile } from "fs/promises";
 import { join } from "path";
@@ -13,9 +13,12 @@ import {
   PROFESSOR_MARI_ID,
   SPEECH_TO_TEXT_SETTINGS_KEY,
   TTS_SETTINGS_KEY,
+  type RestoredStockPreset,
 } from "@marinara-engine/shared";
 import { DATA_DIR } from "../utils/data-dir.js";
 import * as schema from "../db/schema/index.js";
+import { isStockPresetCustomized } from "../db/seed.js";
+import { restoreStockPreset } from "./prompts.routes.js";
 import { requirePrivilegedAccess } from "../middleware/privileged-gate.js";
 import {
   ADMIN_EXPUNGE_RATE_LIMIT,
@@ -88,6 +91,8 @@ export type ExpungeJobStatus = {
   result: {
     tablesCleared: Record<string, number>;
     filesDeleted: Record<string, number>;
+    /** Set when clearing presets restored the built-in one and moved stored selections to new option text. */
+    restoredStockPreset?: Pick<RestoredStockPreset, "id" | "choiceRemaps">;
   } | null;
 };
 
@@ -243,6 +248,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const db = app.db;
     const tablesCleared: Record<string, number> = {};
     const filesDeleted: Record<string, number> = {};
+    let restoredStockPreset: NonNullable<ExpungeJobStatus["result"]>["restoredStockPreset"];
     const steps: ExpungeStep[] = [...ALL_EXPUNGE_SCOPES.filter((scope) => job.scopes.includes(scope)), "finishing"];
     job.stepCount = steps.length;
     const beginStep = (step: ExpungeStep, total = 0) => {
@@ -334,7 +340,7 @@ export async function adminRoutes(app: FastifyInstance) {
         await db
           .select({ id: schema.characters.id })
           .from(schema.characters)
-          .where(ne(schema.characters.id, PROFESSOR_MARI_ID))
+          .where(and(ne(schema.characters.id, PROFESSOR_MARI_ID), eq(schema.characters.library, "character")))
       ).map((row) => row.id);
       beginStep("characters", characterIds.length);
       const cleanup = await mutateAvatarReferencesAndCleanup({
@@ -342,12 +348,15 @@ export async function adminRoutes(app: FastifyInstance) {
         collectAvatarPaths: async () => {
           const deletedGroups = await db
             .select({ avatarPath: schema.characterGroups.avatarPath })
-            .from(schema.characterGroups);
+            .from(schema.characterGroups)
+            .where(eq(schema.characterGroups.library, "character"));
           const characterAvatarPaths = await collectCharacterAvatarPaths(db, characterIds);
           return [...characterAvatarPaths, ...deletedGroups.flatMap((row) => (row.avatarPath ? [row.avatarPath] : []))];
         },
         mutateReferences: async () => {
-          await runDelete("character_groups", () => db.delete(schema.characterGroups).run());
+          await runDelete("character_groups", () =>
+            db.delete(schema.characterGroups).where(eq(schema.characterGroups.library, "character")).run(),
+          );
           for (const chunk of chunked(characterIds, EXPUNGE_ROW_CHUNK)) {
             const cleared = await runDelete("characters", () =>
               db.delete(schema.characters).where(inArray(schema.characters.id, chunk)).run(),
@@ -358,7 +367,10 @@ export async function adminRoutes(app: FastifyInstance) {
           }
           // Anything added while this ran.
           await runDelete("characters", () =>
-            db.delete(schema.characters).where(ne(schema.characters.id, PROFESSOR_MARI_ID)).run(),
+            db
+              .delete(schema.characters)
+              .where(and(ne(schema.characters.id, PROFESSOR_MARI_ID), eq(schema.characters.library, "character")))
+              .run(),
           );
         },
         cleanupFiles: !job.scopes.includes("media"),
@@ -369,22 +381,31 @@ export async function adminRoutes(app: FastifyInstance) {
     }
 
     if (job.scopes.includes("personas")) {
-      const personaIds = (await db.select({ id: schema.personas.id }).from(schema.personas)).map((row) => row.id);
+      // Personas are the persona library's cards in `characters` (#10015).
+      const isPersona = eq(schema.characters.library, "persona");
+      const personaIds = (await db.select({ id: schema.characters.id }).from(schema.characters).where(isPersona)).map(
+        (row) => row.id,
+      );
       beginStep("personas", personaIds.length);
       const cleanup = await mutateAvatarReferencesAndCleanup({
         db,
         collectAvatarPaths: () => collectPersonaAvatarPaths(db, personaIds),
         mutateReferences: async () => {
-          await runDelete("persona_groups", () => db.delete(schema.personaGroups).run());
+          await runDelete("persona_groups", () =>
+            db.delete(schema.characterGroups).where(eq(schema.characterGroups.library, "persona")).run(),
+          );
           for (const chunk of chunked(personaIds, EXPUNGE_ROW_CHUNK)) {
             const cleared = await runDelete("personas", () =>
-              db.delete(schema.personas).where(inArray(schema.personas.id, chunk)).run(),
+              db
+                .delete(schema.characters)
+                .where(and(isPersona, inArray(schema.characters.id, chunk)))
+                .run(),
             );
             if (cleared) tablesCleared.personas = (tablesCleared.personas ?? 0) + chunk.length;
             await checkpoint();
             if (cleared) job.done += chunk.length;
           }
-          await runDelete("personas", () => db.delete(schema.personas).run());
+          await runDelete("personas", () => db.delete(schema.characters).where(isPersona).run());
         },
         cleanupFiles: !job.scopes.includes("media"),
       });
@@ -459,6 +480,11 @@ export async function adminRoutes(app: FastifyInstance) {
           .set({ isDefault: "true" })
           .where(eq(schema.promptPresets.id, stockPresetId));
       }
+      // The built-in preset stays, back at its defaults if it was edited.
+      if (stockPresetId && (await isStockPresetCustomized(db, stockPresetId))) {
+        const { choiceRemaps } = await restoreStockPreset(db, stockPresetId);
+        if (choiceRemaps.length) restoredStockPreset = { id: stockPresetId, choiceRemaps };
+      }
       await runDelete("library_folders:presets", () =>
         db.delete(schema.libraryFolders).where(eq(schema.libraryFolders.scope, "presets")).run(),
       );
@@ -530,7 +556,7 @@ export async function adminRoutes(app: FastifyInstance) {
 
     beginStep("finishing");
     await db._fileStore.flush();
-    job.result = { tablesCleared, filesDeleted };
+    job.result = { tablesCleared, filesDeleted, restoredStockPreset };
   };
 
   const startExpunge = async (requestedScopes: ExpungeScope[], reply: FastifyReply, background: boolean) => {
