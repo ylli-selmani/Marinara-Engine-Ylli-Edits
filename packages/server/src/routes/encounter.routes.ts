@@ -73,9 +73,17 @@ import type { ChatMessage } from "../services/llm/base-provider.js";
 import { debugJson, logger, logDebugOverride } from "../lib/logger.js";
 import { cardPromptText } from "../services/prompt/card-text.js";
 import {
+  compactPresentCharactersForHiddenFields,
+  loadCharacterTrackerFieldsOff,
+} from "../services/agents/agent-tracker-context.js";
+import { createAgentsStorage } from "../services/storage/agents.storage.js";
+import {
   normalizeCharacterLookupName,
   normalizeRpgStatPools,
+  omitCharacterTrackerFields,
+  parseTrackerHiddenFields,
   tacticalBattlefieldSetupSchema,
+  type CharacterTrackerField,
 } from "@marinara-engine/shared";
 import { roomCharacterNames } from "../services/multiplayer/fight-players.js";
 import {
@@ -387,11 +395,13 @@ async function buildPersonaContext(
 }
 
 /** Get the latest game state context string for the chat. */
-async function buildGameStateContext(
-  gsStorage: ReturnType<typeof createGameStateStorage>,
+export async function buildGameStateContext(
+  gsStorage: Pick<ReturnType<typeof createGameStateStorage>, "getLatest">,
   chatId: string,
   personaName: string,
   chatMeta?: Record<string, unknown> | null,
+  /** Fields switched off in the Character Tracker's settings (#10266). */
+  characterFieldsOff: readonly CharacterTrackerField[] = [],
 ) {
   const gs = await gsStorage.getLatest(chatId);
   if (!gs) return "";
@@ -456,8 +466,13 @@ async function buildGameStateContext(
     : [];
   if (presentChars.length) {
     ctx += `\nPresent Characters:\n`;
-    for (const pc of presentChars) {
-      ctx += `  - ${pc.name} (${pc.mood}): ${pc.action}\n`;
+    // A hidden or switched-off mood keeps its stored text, so it is dropped here rather than sent to the model.
+    const visibleChars = omitCharacterTrackerFields(
+      compactPresentCharactersForHiddenFields(presentChars, parseTrackerHiddenFields(gs.hiddenTrackerFields)),
+      characterFieldsOff,
+    ) as Array<{ name: string; mood?: string; action?: string }>;
+    for (const pc of visibleChars) {
+      ctx += `  - ${pc.name} (${pc.mood ?? ""}): ${pc.action}\n`;
     }
   }
   return ctx;
@@ -1375,7 +1390,13 @@ export async function encounterRoutes(app: FastifyInstance) {
           400,
         );
       }
-      const gameStateCtx = await buildGameStateContext(gsStorage, chatId, personaName, chatMeta);
+      const gameStateCtx = await buildGameStateContext(
+        gsStorage,
+        chatId,
+        personaName,
+        chatMeta,
+        await loadCharacterTrackerFieldsOff(createAgentsStorage(app.db)),
+      );
       const spellbookCtx = await loadSpellbookContext(spellbookId);
 
       // Get recent chat messages for history

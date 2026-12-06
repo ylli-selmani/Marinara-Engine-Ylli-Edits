@@ -21,6 +21,7 @@ import type { ProfessorMariContextBudget } from "../../lib/professor-mari-contex
 import { ContextBudgetGauge, ContextBudgetIndicator } from "./ContextBudgetIndicator";
 import { ConnectionSwitcherBody, useChatModelPick } from "../connections/ConnectionSwitcherBody";
 import { CharacterPickerList } from "../characters/CharacterPickerList";
+import { chatPlayerCardId } from "@marinara-engine/shared";
 
 export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: ProfessorMariContextBudget | null }) {
   const { t: localizeUi } = useUiTranslation();
@@ -34,9 +35,20 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
   const chatPick = useChatModelPick(activeChatId);
 
   const activeConnectionId = (chat as unknown as Record<string, unknown>)?.connectionId as string | null;
-  const activePersonaId = chat?.personaId ?? null;
-  const activeCharacterId = chat?.personaCharacterId ?? null;
+  // One id from either library (#10015, D5): it is in one of the lists, and marks the card picked there.
+  const playerId = chatPlayerCardId(chat);
   const characters = useMemo(() => (rawCharacters ?? []) as CharacterIdentityChoice[], [rawCharacters]);
+  const playerCharacter = playerId ? characters.find((character) => character.id === playerId) : undefined;
+  // Known: a played character, or a card the loaded character list holds, is a character; one the loaded list lacks is
+  // a persona. Unknown while the list loads or is unavailable: the id goes to both lists, which keeps the picker's
+  // loading state and a persona's check, as before #10015 D5.
+  const playerLibrary: "character" | "persona" | "unknown" = !playerId
+    ? "unknown"
+    : chat?.personaCharacterId || playerCharacter
+      ? "character"
+      : rawCharacters === undefined
+        ? "unknown"
+        : "persona";
   const chatMode = (chat as unknown as { mode?: string } | null | undefined)?.mode;
   const isRandom = activeConnectionId === "random";
 
@@ -53,15 +65,15 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
   const handleSwitchPersona = useCallback(
     (personaId: string | null) => {
       if (!activeChatId) return;
-      updateChat.mutate({ id: activeChatId, personaId, personaCharacterId: null });
+      updateChat.mutate({ id: activeChatId, playerCardId: personaId });
       setOpen(false);
     },
     [activeChatId, updateChat],
   );
   const handleSwitchCharacter = useCallback(
-    (personaCharacterId: string) => {
+    (characterId: string) => {
       if (!activeChatId) return;
-      updateChat.mutate({ id: activeChatId, personaId: null, personaCharacterId });
+      updateChat.mutate({ id: activeChatId, playerCardId: characterId });
       setOpen(false);
     },
     [activeChatId, updateChat],
@@ -78,8 +90,8 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
         aria-haspopup="dialog"
         aria-expanded={open}
         title={
-          activeCharacterId && characters.find((character) => character.id === activeCharacterId)
-            ? parseCharacterDisplayData(characters.find((character) => character.id === activeCharacterId)!).name
+          playerCharacter
+            ? parseCharacterDisplayData(playerCharacter).name
             : localizeUi("ui.chat.quickswitchermobile.quickSwitcher")
         }
         className={cn(
@@ -157,8 +169,10 @@ export function QuickSwitcherMobile({ contextBudget }: { contextBudget?: Profess
             {tab === "personas" && (
               <CharacterPickerList
                 kind="persona"
-                personaIds={activePersonaId ? [activePersonaId] : []}
-                characterIds={activeCharacterId ? [activeCharacterId] : []}
+                // Marked in the list it lives in: a player id passed as a character opens "Play as a character"
+                // even with that setting off.
+                personaIds={playerId && playerLibrary !== "character" ? [playerId] : []}
+                characterIds={playerId && playerLibrary !== "persona" ? [playerId] : []}
                 onPickNone={() => handleSwitchPersona(null)}
                 onPickPersona={handleSwitchPersona}
                 onPickCharacter={handleSwitchCharacter}

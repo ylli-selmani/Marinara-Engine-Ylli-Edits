@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "../../lib/utils";
 
@@ -44,6 +45,16 @@ interface TabsProps<T extends string> {
   tabClassName?: string;
 }
 
+/** What the highlight last drew: the tab it sits on, where, and whether it slid there. */
+interface Indicator {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  slide: boolean;
+}
+
 const SEGMENT_RADIUS = "calc(0.75rem - 1px)";
 const SEGMENT_DIVIDER = "1px solid var(--marinara-chat-chrome-button-border)";
 
@@ -65,6 +76,21 @@ function segmentCorners(index: number, count: number, columns: number): CSSPrope
     borderStartEndRadius: round(firstRow && rowEnd),
     borderEndEndRadius: round(lastRow && rowEnd),
     borderEndStartRadius: round(lastRow && column === 0),
+  };
+}
+
+/** Where the selected tab sits in its row and, for an underline row, which way the row can still scroll. */
+function readRow(list: HTMLElement | null, pill: boolean) {
+  const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  if (!list || !tab) return null;
+  return {
+    id: tab.dataset.tabId ?? "",
+    x: tab.offsetLeft,
+    y: tab.offsetTop,
+    width: tab.offsetWidth,
+    height: tab.offsetHeight,
+    back: !pill && list.scrollLeft > 1,
+    forward: !pill && list.scrollLeft < list.scrollWidth - list.clientWidth - 1,
   };
 }
 
@@ -100,36 +126,46 @@ export function Tabs<T extends string>({
   const listRef = useRef<HTMLDivElement>(null);
   const pill = variant === "pill";
   const cellsPerRow = columns ?? items.length;
-  const [indicator, setIndicator] = useState<CSSProperties | null>(null);
+  const [indicator, setIndicator] = useState<Indicator | null>(null);
   const [overflow, setOverflow] = useState({ back: false, forward: false });
+  // The row as the last measure read it, so the observer can tell a callback that moved nothing.
+  const measuredRef = useRef("");
 
   const measure = useCallback(() => {
-    const list = listRef.current;
-    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!list || !tab) return setIndicator(null);
-    setIndicator(
-      pill
-        ? {
-            transform: `translate(${tab.offsetLeft}px, ${tab.offsetTop}px)`,
-            width: tab.offsetWidth,
-            height: tab.offsetHeight,
-          }
-        : { transform: `translateX(${tab.offsetLeft}px)`, width: tab.offsetWidth },
+    const row = readRow(listRef.current, pill);
+    measuredRef.current = JSON.stringify(row);
+    if (!row) return setIndicator(null);
+    const { id, back, forward, ...next } = row;
+    // Slide only to a newly selected tab. A resize, or the first draw after the row appears, jumps, so the highlight
+    // stays on its tab. A measure that finds nothing moved (the observer's first callback, a scroll) keeps the state,
+    // so it cannot cut a running slide short.
+    setIndicator((drawn) =>
+      drawn?.id === id &&
+      drawn.x === next.x &&
+      drawn.y === next.y &&
+      drawn.width === next.width &&
+      drawn.height === next.height
+        ? drawn
+        : { id, ...next, slide: drawn !== null && drawn.id !== id },
     );
-    if (!pill) {
-      const max = list.scrollWidth - list.clientWidth;
-      setOverflow({ back: list.scrollLeft > 1, forward: list.scrollLeft < max - 1 });
-    }
+    if (!pill) setOverflow({ back, forward });
   }, [pill]);
 
   useLayoutEffect(() => {
     measure();
     const list = listRef.current;
     if (!list) return;
-    const observer = new ResizeObserver(measure);
+    // The observer runs after layout and before paint, but a plain state update from it renders after the paint (later
+    // still while the app is busy, as when a window animates its width). Committing it here draws the highlight in the
+    // same frame as its tab. flushSync also commits every other render the app has waiting, so only a callback that
+    // finds the row moved commits. The first callback after each observe() moves nothing; committing the character
+    // editor's waiting render there grew the observed editor content inside it, a "ResizeObserver loop" error (#10105).
+    const observer = new ResizeObserver(() => {
+      if (JSON.stringify(readRow(list, pill)) !== measuredRef.current) flushSync(measure);
+    });
     observer.observe(list);
     return () => observer.disconnect();
-  }, [measure, value, items]);
+  }, [measure, pill, value, items]);
 
   useLayoutEffect(() => {
     if (pill) return;
@@ -177,22 +213,25 @@ export function Tabs<T extends string>({
       {indicator && (
         <span
           aria-hidden="true"
-          // The highlight takes its cell's corners: round only where the cell meets the outer edge.
+          // The highlight takes the corners of the cell it is drawn on (round only where that cell meets the outer
+          // edge), so they change in the same frame as the move and ease with it.
           style={
             pill
               ? {
-                  ...indicator,
+                  transform: `translate(${indicator.x}px, ${indicator.y}px)`,
+                  width: indicator.width,
+                  height: indicator.height,
                   ...segmentCorners(
-                    items.findIndex((item) => item.id === value),
+                    items.findIndex((item) => item.id === indicator.id),
                     items.length,
                     cellsPerRow,
                   ),
                 }
-              : indicator
+              : { transform: `translateX(${indicator.x}px)`, width: indicator.width }
           }
           className={cn(
             "pointer-events-none absolute left-0 top-0",
-            slide,
+            indicator.slide && slide,
             pill
               ? "bg-[var(--marinara-chat-chrome-button-bg-active)] shadow-[inset_0_0_0_1px_var(--marinara-chat-chrome-focus-ring)]"
               : "top-auto bottom-0 h-0.5 rounded-full bg-[var(--primary)]",

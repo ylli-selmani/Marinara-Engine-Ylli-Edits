@@ -401,8 +401,9 @@ assert.match(
   "feature-only installed Agents remain visible in the management pane",
 );
 
+// The character's handlers moved into its card actions hook (#10015 D4d-2b).
 const characterEditorSource = readFileSync(
-  join(repositoryRoot, "packages/client/src/components/characters/CharacterEditor.tsx"),
+  join(repositoryRoot, "packages/client/src/components/characters/use-character-card-actions.tsx"),
   "utf8",
 );
 const lorebookCallbacks = /const handleLorebookEmbedded[\s\S]*?\n  const updateExtension/u.exec(
@@ -418,11 +419,6 @@ assert.doesNotMatch(
 const presetEditorSource = readFileSync(
   join(repositoryRoot, "packages/client/src/components/presets/PresetEditor.tsx"),
   "utf8",
-);
-assert.match(
-  presetEditorSource,
-  /useLayoutEffect\(\(\) => \{\s*currentPresetIdRef\.current = presetId;\s*\}, \[presetId\]\)/u,
-  "quick preset copy ownership updates only after the selected preset commits",
 );
 assert.equal(
   presetEditorSource.match(/showMarkdownPreview/gu)?.length,

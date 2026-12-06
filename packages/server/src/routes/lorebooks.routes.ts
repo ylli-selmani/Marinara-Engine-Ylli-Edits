@@ -54,7 +54,7 @@ import { setLorebooksEnabledSchema, type SetLorebooksEnabledResult } from "@mari
 import { createLorebooksStorage } from "../services/storage/lorebooks.storage.js";
 import { createChatsStorage } from "../services/storage/chats.storage.js";
 import { createCharactersStorage } from "../services/storage/characters.storage.js";
-import { resolveChatUserIdentity } from "../services/chat-user-identity.js";
+import { personaPromptFields, resolveChatUserIdentity } from "../services/chat-user-identity.js";
 import { createGameStateStorage } from "../services/storage/game-state.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { filterRelevantLorebooks, processLorebooks } from "../services/lorebook/index.js";
@@ -465,6 +465,22 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       .header("Cache-Control", "private, max-age=31536000, immutable")
       .header("X-Content-Type-Options", "nosniff")
       .send(Buffer.from(data.slice(separator + 1), "base64"));
+  });
+
+  // A reference picture that belongs to no lorebook entry: wardrobe items store the returned path in their card
+  // (#10096). Same store, checks and limits as entry pictures; nothing is attached here.
+  app.post("/entry-images", async (req, reply) => {
+    const file = await req.file({ limits: { fileSize: LOREBOOK_IMAGE_MAX_BYTES, files: 1 } });
+    if (!file) return reply.status(400).send({ error: "No image uploaded" });
+    const buffer = await file.toBuffer();
+    if (file.file.truncated) return reply.status(413).send({ error: "Reference image must be no larger than 5 MB" });
+    try {
+      return await saveLorebookImage(buffer);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Reference images must"))
+        return reply.status(400).send({ error: error.message });
+      throw error;
+    }
   });
 
   app.get<{ Params: { id: string } }>("/:id", async (req, reply) => {
@@ -1227,16 +1243,22 @@ export async function lorebooksRoutes(app: FastifyInstance) {
       try {
         let personaName = "User";
         let personaDescription = "";
-        let personaFields: { personality?: string; scenario?: string; backstory?: string; appearance?: string } = {};
+        let personaFields: {
+          example?: string;
+          phoneticName?: string;
+          personality?: string;
+          scenario?: string;
+          backstory?: string;
+          appearance?: string;
+          publicFace?: string;
+          outfit?: string;
+          currentWardrobe?: string;
+          wardrobeTriggers?: string;
+        } = {};
         if (identityForScan) {
           personaName = identityForScan.name || personaName;
           personaDescription = cardPromptText(identityForScan.description);
-          personaFields = {
-            personality: cardPromptText(identityForScan.personality),
-            scenario: cardPromptText(identityForScan.scenario),
-            backstory: cardPromptText(identityForScan.backstory),
-            appearance: cardPromptText(identityForScan.appearance),
-          };
+          personaFields = personaPromptFields(identityForScan);
         }
         const macroContext = await buildPromptMacroContext({
           db: app.db,
@@ -1436,10 +1458,12 @@ export async function lorebooksRoutes(app: FastifyInstance) {
         messages = [{ role: "user", content: text }];
       }
 
-      const [entries, folders] = await Promise.all([
+      const [storedEntries, folders] = await Promise.all([
         storage.listEntries(lorebook.id),
         storage.listFolders(lorebook.id),
       ]);
+      // #9999: against a chat, agent lore reads as that chat's swipes read it, as in generation.
+      const entries = chatId ? await storage.withActiveSwipes(storedEntries) : storedEntries;
       return runLorebookTestScan({
         lorebook,
         entries: entries as unknown as LorebookEntry[],

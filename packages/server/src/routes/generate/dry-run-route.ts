@@ -8,6 +8,7 @@ import {
   appendLorebookImageMessages,
   type LorebookImageEntry,
 } from "../../services/generation/lorebook-image-prompt.js";
+import { buildLorebookScanMessagesWithGenerationGuide } from "../../services/generation/lorebook-generation-runtime.js";
 import { withLatestMessageReply } from "../../services/generation/message-reply.js";
 import {
   buildOtherPublicFacesBlock,
@@ -16,6 +17,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import {
   DECISION_PROMPT_QUESTION_LIMIT_SETTINGS_KEY,
+  activeWardrobeOutfitText,
   parseDecisionPromptQuestionLimit,
   LOCAL_SIDECAR_CONNECTION_ID,
   isClaudeNoSamplingModel,
@@ -35,6 +37,7 @@ import {
   advancedMemoryDecisionDiagnosticsSchema,
   type DecisionDebugReport,
   type AdvancedMemoryDecisionDiagnostics,
+  type CharacterTrackerField,
 } from "@marinara-engine/shared";
 import {
   appendRoleplayMessageNotes,
@@ -92,6 +95,7 @@ import {
 import { createPromptsStorage } from "../../services/storage/prompts.storage.js";
 import { createCharactersStorage } from "../../services/storage/characters.storage.js";
 import { createAgentsStorage } from "../../services/storage/agents.storage.js";
+import { loadCharacterTrackerFieldsOff } from "../../services/agents/agent-tracker-context.js";
 import { createRegexScriptsStorage } from "../../services/storage/regex-scripts.storage.js";
 import {
   injectOwnerSpatialPrompt,
@@ -132,8 +136,9 @@ import {
   createPromptCardTexts,
   impersonatePublicFaceText,
   recordCardText,
+  sendsPersonaPublicFace,
 } from "../../services/prompt/card-text.js";
-import { resolveChatUserIdentity } from "../../services/chat-user-identity.js";
+import { personaPromptFields, resolveChatUserIdentity } from "../../services/chat-user-identity.js";
 import { wrapContent } from "../../services/prompt/format-engine.js";
 import {
   yieldToEventLoop,
@@ -241,6 +246,7 @@ import { injectCapabilityContexts } from "../../services/generation/capability-p
 import { getCapabilityPromptContextPackageIds } from "../../services/capability-packages/capability-prompt-context.service.js";
 import { notFound } from "../../utils/not-found.js";
 import { isRecord } from "../../utils/large-json.js";
+import { pickFromRandomPool } from "../../services/connections/random-pool.js";
 
 type WrapFormat = "xml" | "markdown" | "none";
 type DryRunPromptMessage = {
@@ -314,6 +320,7 @@ function formatTrackersContextBlock(args: {
   chatMeta: Record<string, unknown>;
   chatEnableAgents: boolean;
   activeAgentIds: string[];
+  characterFieldsOff: readonly CharacterTrackerField[];
 }): string | null {
   return buildCommittedTrackerContextBlock({
     chatEnableAgents: args.chatEnableAgents,
@@ -322,6 +329,7 @@ function formatTrackersContextBlock(args: {
     beholderState: args.beholderState,
     chatMetadata: args.chatMeta,
     wrapFormat: args.wrapFormat,
+    characterFieldsOff: args.characterFieldsOff,
   });
 }
 
@@ -637,7 +645,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     if (connId === "random") {
       const pool = await connections.listRandomPool();
       if (!pool.length) return reply.status(400).send({ error: "No connections are marked for the random pool" });
-      const picked = pool[Math.floor(Math.random() * pool.length)];
+      const picked = pickFromRandomPool(pool);
       connId = picked.id;
     }
 
@@ -657,7 +665,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       if (connId === "random") {
         const pool = await connections.listRandomPool();
         if (!pool.length) return reply.status(400).send({ error: "No connections are marked for the random pool" });
-        const picked = pool[Math.floor(Math.random() * pool.length)];
+        const picked = pickFromRandomPool(pool);
         connId = picked.id;
       }
       conn = connId ? await resolveDryRunConnection(connId) : null;
@@ -740,6 +748,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     const chatMode = (chat.mode as string) ?? "roleplay";
     // #9427: as in POST /api/generate, Roleplay only and only while impersonating.
     const impersonatePublicFaces = chatMode === "roleplay" && impersonate && body.impersonatePublicFaces === true;
+    const sendPersonaPublicFace = sendsPersonaPublicFace(chatMode, chatMeta, { impersonate });
     const allCharacterIds: string[] = (() => {
       try {
         return JSON.parse((chat as any).characterIds as string);
@@ -781,6 +790,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       typeof body.regenerateMessageId === "string" && body.regenerateMessageId.trim()
         ? body.regenerateMessageId.trim()
         : null;
+    // #9999: a regenerate reads the reply it replaces as having no swipe, as the real request does.
+    const loreSwipeOverride = regenerateMessageId ? new Map([[regenerateMessageId, -1]]) : undefined;
     const advancedRegenerationIndex = regenerateMessageId
       ? allChatMessages.findIndex((message) => message.id === regenerateMessageId)
       : -1;
@@ -1113,14 +1124,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         lorebookIdentityCharacterId = identity.source === "character" ? identity.id : null;
         personaName = identity.name;
         personaDescription = cardPromptText(identity.description);
-        personaFields = {
-          example: cardPromptText(identity.mesExample),
-          personality: cardPromptText(identity.personality),
-          scenario: cardPromptText(identity.scenario),
-          backstory: cardPromptText(identity.backstory),
-          appearance: cardPromptText(identity.appearance),
-          publicFace: cardPromptText(identity.publicFace),
-        };
+        // Extension prompt parts that leave the persona out leave its worn items out too.
+        personaFields = personaPromptFields(identity, { includeWardrobe: promptParts?.includePersona !== false });
       }
     } catch {
       /* non-critical */
@@ -1259,6 +1264,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         chatMode !== "conversation" &&
         chatMode !== "game"
       ),
+      swipeOverride: loreSwipeOverride,
     });
     const { profilesById: historyMacroProfilesById, unreadableIds } = await resolveCharacterMacroData(
       app.db,
@@ -1439,6 +1445,31 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       messages: T[],
     ): T[] => resolvePromptMessageMacros(messages, promptMacroContext, historyMacroProfilesById);
     const resolvePromptMacros = (value: string) => resolveMacros(value, promptMacroContext);
+    // What the live route's lorebook and wardrobe keyword scans read (#10176): the history, a regenerated user
+    // message (kept out of the history), and the narrator / guide direction.
+    const regeneratedUserMessage = regenerateMessageId
+      ? allChatMessages.find((message: any) => message.id === regenerateMessageId && message.role === "user")
+      : undefined;
+    const previewScanMessages = () =>
+      buildLorebookScanMessagesWithGenerationGuide(
+        [
+          ...mappedMessages.map((message) => ({
+            role: message.role as "user" | "assistant" | "system",
+            content: message.content,
+          })),
+          ...(regeneratedUserMessage
+            ? [{ role: "user" as const, content: resolvePromptMacros(String(regeneratedUserMessage.content ?? "")) }]
+            : []),
+        ],
+        {
+          generationGuide: typeof body.generationGuide === "string" ? body.generationGuide : null,
+          generationGuideSource:
+            body.generationGuideSource === "narrator" || body.generationGuideSource === "guide"
+              ? body.generationGuideSource
+              : null,
+        },
+        resolvePromptMacros,
+      );
     const resolvePromptMacrosForLorebook = (value: string, lorebookEntryCounts?: Readonly<Record<string, number>>) => {
       setLorebookEntryCounts(promptMacroContext, lorebookEntryCounts);
       return resolveMacrosWithVariableSnapshot(value, promptMacroContext);
@@ -1476,6 +1507,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         : [...mappedMessages].reverse().find((message) => message.role === "user")?.content;
 
     const usePromptParts = !!promptParts;
+    /** The preset assembler already injected the cards' depth prompts, post-history and wardrobe note. */
+    let assemblerInjectedAdvancedPrompts = false;
     if (!usePromptParts && chatMode === "conversation" && effectivePreset) {
       wrapFormat = normalizePromptWrapFormat(effectivePreset.wrapFormat);
     }
@@ -1577,6 +1610,11 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         if (!includePersona) return "";
         const personaLines: string[] = [];
         personaLines.push(`Name: ${personaName}`);
+        const publicFace = sendPersonaPublicFace ? resolvePromptMacros(personaFields.publicFace ?? "").trim() : "";
+        if (publicFace) {
+          personaLines.push(`Public Face: ${publicFace}`);
+          return wrapContent(personaLines.join("\n"), "Persona", wrapFormat).trim();
+        }
         const resolvedPersonaDescription = resolvePromptMacros(personaDescription);
         const resolvedPersonaPersonality = resolvePromptMacros(personaFields.personality ?? "");
         const resolvedPersonaBackstory = resolvePromptMacros(personaFields.backstory ?? "");
@@ -1619,6 +1657,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
                 personality,
                 backstory: cardPromptText(extensions.backstory),
                 appearance: cardPromptText(extensions.appearance),
+                outfit: activeWardrobeOutfitText(data),
                 publicFace: cardPromptText(extensions.publicFace),
                 scenario,
                 example: mesExample,
@@ -1689,6 +1728,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
               forcedEntryIds: ownerSpatialLorebookEntryIds,
               excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
               excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+              swipeOverride: loreSwipeOverride,
               tokenBudget: lorebookTokenBudget,
               chatEmbedding: null,
               entryStateOverrides:
@@ -1755,6 +1795,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
               chatMeta,
               chatEnableAgents: dryRunChatEnableAgents,
               activeAgentIds: dryRunActiveAgentIds,
+              characterFieldsOff: await loadCharacterTrackerFieldsOff(createAgentsStorage(app.db)),
             });
           })()
         : null;
@@ -1870,6 +1911,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         }
       }
     } else if (effectivePresetId && effectivePreset && chatMode !== "conversation" && chatMode !== "game") {
+      assemblerInjectedAdvancedPrompts = true;
       const preset = effectivePreset;
       wrapFormat = normalizePromptWrapFormat(preset.wrapFormat);
       const { sections, groups, choiceBlocks } = await loadPresetParts(effectivePresetId);
@@ -1928,6 +1970,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         personaName,
         personaDescription,
         personaFields,
+        sendPersonaPublicFace,
         personaStats: (() => {
           if (!persona?.personaStats) return undefined;
           if (typeof persona.personaStats !== "string") return persona.personaStats;
@@ -1938,6 +1981,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
           }
         })(),
         chatMessages: mappedMessages,
+        lorebookScanMessages: previewScanMessages(),
         chatSummary: resolvedInjectChatSummary ? activeChatSummary : null,
         chatSummaryReaders,
         ...(advancedMemoryEnabled ? { advancedMemory: {}, deferAdvancedMemory: true } : {}),
@@ -1952,6 +1996,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         forcedLorebookEntryIds: ownerSpatialLorebookEntryIds,
         excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
         excludedLorebookSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+        swipeOverride: loreSwipeOverride,
         chatEmbedding: null,
         entryStateOverrides:
           (chatMeta.entryStateOverrides ?? chatMeta.lorebookEntryStateOverrides) &&
@@ -2144,6 +2189,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         activeLorebookIds,
         excludedLorebookIds: lorebookScopeExclusions.excludedLorebookIds,
         excludedSourceAgentIds: lorebookScopeExclusions.excludedSourceAgentIds,
+        swipeOverride: loreSwipeOverride,
         tokenBudget: lorebookTokenBudget,
         chatEmbedding: null,
         entryStateOverrides:
@@ -2183,7 +2229,8 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       }
     }
 
-    if (usePromptParts || !effectivePresetId) {
+    // Like the live route: whenever the preset assembler didn't run (Conversation and Game skip it), inject here.
+    if (!assemblerInjectedAdvancedPrompts) {
       const characterAdvancedPromptIds = resolveCharacterAdvancedPromptIds(promptCharacterIds, chatMode, chatMeta);
       const characterAdvancedPromptEntries = await collectCharacterAdvancedPromptEntries(
         app.db,
@@ -2193,6 +2240,10 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         undefined,
         impersonatePublicFaces,
         promptCardTexts,
+        promptParts?.includeCharacters === false
+          ? []
+          : resolveCharacterAdvancedPromptIds(characterIds, chatMode, chatMeta),
+        previewScanMessages(),
       );
       if (characterAdvancedPromptEntries.length > 0) {
         finalMessages = injectAtDepth(finalMessages as any, characterAdvancedPromptEntries) as any;
@@ -2233,6 +2284,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
         chatMetadata: chatMeta,
         chatEnableAgents: dryRunChatEnableAgents,
         activeAgentIds: dryRunActiveAgentIds,
+        characterFieldsOff: await loadCharacterTrackerFieldsOff(createAgentsStorage(app.db)),
         placeSection: (agentType, content) => {
           const tokens = trackerSectionTokens.get(agentType);
           return !!tokens && replaceRuntimeAgentSection(finalMessages, tokens, content);

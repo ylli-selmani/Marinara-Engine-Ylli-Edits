@@ -220,6 +220,7 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "internal",
   "knowledge",
   "last",
+  "location",
   "lorebook",
   "macro",
   "manual",
@@ -253,6 +254,7 @@ export const ENGINE_OWNED_METADATA_KEY_PREFIXES = Object.freeze([
   "tracker",
   "translate",
   "translation",
+  "wardrobe",
   "week",
   "window",
 ] as const);

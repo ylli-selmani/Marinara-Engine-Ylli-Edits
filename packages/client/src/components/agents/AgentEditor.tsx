@@ -61,6 +61,8 @@ import {
   Shield,
   ShieldCheck,
   UserRound,
+  Shirt,
+  ListChecks,
 } from "lucide-react";
 import { useDeleteAgent } from "../../hooks/use-agents";
 import { useLorebooks, useEntriesAcrossLorebooks } from "../../hooks/use-lorebooks";
@@ -121,8 +123,10 @@ import {
   normalizeAgentPhaseForType,
   normalizeCustomAgentCapabilities,
   getAgentCardContextMode,
+  getAgentLorebookContextMode,
   getAgentContextSources,
   setAgentCardContextMode,
+  setAgentLorebookContextMode,
   AGENT_TRACKER_DATA_SECTIONS,
   AGENT_TRACKER_DATA_SECTIONS_SETTING,
   BUILT_IN_TRACKER_AGENT_TYPES,
@@ -137,6 +141,7 @@ import {
   type HomeAgentWidgetDefinition,
   CUSTOM_AGENT_CONTEXT_SOURCE_IDS,
   type AgentCardContextMode,
+  type AgentLorebookContextMode,
   type AgentCardContextSource,
   type AgentPhase,
   type AgentPromptTemplateOption,
@@ -149,6 +154,13 @@ import {
   isChatProvider,
   NARRATIVE_DIRECTOR_SECRET_PLOT_PROMPT,
   DEFAULT_TRACKER_PORTRAIT_REWRITE_PROMPT,
+  DEFAULT_TRACKER_WARDROBE_INSTRUCTION,
+  isCustomTrackerWardrobeInstruction,
+  serializeTrackerWardrobeSettings,
+  CHARACTER_TRACKER_FIELDS,
+  resolveCharacterTrackerFieldSettings,
+  serializeCharacterTrackerFieldSettings,
+  type CharacterTrackerField,
   isCustomTrackerPortraitRewritePrompt,
   serializeTrackerPortraitRewriteSettings,
   shouldClearTrackerPortraitRewriteDraftAfterSave,
@@ -380,7 +392,10 @@ const CUSTOM_AGENT_CAPABILITY_META: Array<{
 ];
 
 const CUSTOM_AGENT_CONTEXT_SOURCE_META: Array<{
-  id: Exclude<CustomAgentContextSource, "charactersPublicFace" | "personaPublicFace">;
+  id: Exclude<
+    CustomAgentContextSource,
+    "charactersPublicFace" | "personaPublicFace" | "activatedLorebookEntriesAfterChat"
+  >;
   label: string;
   description: string;
   requiredCapability?: CustomAgentCapability;
@@ -436,9 +451,12 @@ const CUSTOM_AGENT_CONTEXT_SOURCE_META: Array<{
 if (import.meta.env.DEV) {
   const sourceIds = CUSTOM_AGENT_CONTEXT_SOURCE_META.map((source) => source.id);
   const uniqueSourceIds = new Set(sourceIds);
-  // The Public Face keys belong to the Characters and Persona rows' three-way choice.
+  // The Public Face and After chat keys belong to the Characters, Persona and lorebook rows' three-way choices.
   const hasEverySource = CUSTOM_AGENT_CONTEXT_SOURCE_IDS.filter(
-    (source) => source !== "charactersPublicFace" && source !== "personaPublicFace",
+    (source) =>
+      source !== "charactersPublicFace" &&
+      source !== "personaPublicFace" &&
+      source !== "activatedLorebookEntriesAfterChat",
   ).every((source) => uniqueSourceIds.has(source as (typeof sourceIds)[number]));
   if (!hasEverySource || uniqueSourceIds.size !== sourceIds.length) {
     throw new Error("Custom agent context source metadata must contain every source exactly once.");
@@ -721,6 +739,7 @@ export function AgentEditor() {
   const { t: localizeUi } = useUiTranslation();
   const agentDetailId = useUIStore((s) => s.agentDetailId);
   const closeAgentDetail = useUIStore((s) => s.closeAgentDetail);
+  const openModal = useUIStore((s) => s.openModal);
 
   const { data: agentConfigs, refetch: refetchAgentConfigs } = useAgentConfigs();
   const { data: connections } = useConnections();
@@ -791,11 +810,15 @@ export function AgentEditor() {
   // Downloaded agents show their store logo and banner, like their Organizer page.
   const { data: capabilityAgents } = useCapabilityAgentRegistry();
   const capabilityCatalog = useCapabilityCatalog();
-  const storeEntry = useMemo(() => {
+  const packageId = useMemo(() => {
+    if (isCustomAgent || isNewCustomAgent) return undefined;
     const type = dbConfig?.type ?? builtIn?.id ?? agentDetailId;
-    const packageId = capabilityAgents?.find((agent) => agent.id === type)?.packageId;
-    return packageId ? capabilityCatalog.data?.packages.find((entry) => entry.manifest.id === packageId) : undefined;
-  }, [agentDetailId, builtIn, capabilityAgents, capabilityCatalog.data, dbConfig]);
+    return capabilityAgents?.find((agent) => agent.id === type)?.packageId;
+  }, [agentDetailId, builtIn, capabilityAgents, dbConfig, isCustomAgent, isNewCustomAgent]);
+  const storeEntry = useMemo(
+    () => (packageId ? capabilityCatalog.data?.packages.find((entry) => entry.manifest.id === packageId) : undefined),
+    [capabilityCatalog.data, packageId],
+  );
   const hasBanner = Boolean(storeEntry?.store?.bannerSmallUrl ?? storeEntry?.store?.bannerUrl);
   const customRunIntervalMeta =
     isCustomAgent || isNewCustomAgent
@@ -891,6 +914,10 @@ export function AgentEditor() {
   const [localRewritePortraitPrompts, setLocalRewritePortraitPrompts] = useState(false);
   const [localPortraitRewritePrompt, setLocalPortraitRewritePrompt] = useState("");
   const [editingPortraitRewritePrompt, setEditingPortraitRewritePrompt] = useState(false);
+  const [localChangeOutfitsFromStory, setLocalChangeOutfitsFromStory] = useState(false);
+  const [localWardrobeInstruction, setLocalWardrobeInstruction] = useState("");
+  const [localCharacterFieldsOff, setLocalCharacterFieldsOff] = useState<CharacterTrackerField[]>([]);
+  const [localDefaultCustomFields, setLocalDefaultCustomFields] = useState("");
   const activeAgentDetailIdRef = useRef(agentDetailId);
   activeAgentDetailIdRef.current = agentDetailId;
   const portraitRewritePromptRevRef = useRef(0);
@@ -1122,6 +1149,11 @@ export function AgentEditor() {
       setLocalIncludeOutfitInAvatars(settings.includeOutfitInAvatars !== false);
       setLocalUseCardReferenceInPortraits(settings.useCardReferenceInPortraits === true);
       setLocalRewritePortraitPrompts(settings.rewritePortraitPrompts === true);
+      setLocalChangeOutfitsFromStory(settings.changeOutfitsFromStory === true);
+      setLocalWardrobeInstruction(typeof settings.wardrobeInstruction === "string" ? settings.wardrobeInstruction : "");
+      const trackerFields = resolveCharacterTrackerFieldSettings(settings);
+      setLocalCharacterFieldsOff(trackerFields.fieldsOff);
+      setLocalDefaultCustomFields(trackerFields.defaultCustomFields.join("\n"));
       const savedPortraitRewritePrompt =
         typeof settings.portraitRewritePrompt === "string" ? settings.portraitRewritePrompt : "";
       setPortraitRewritePromptDraft(savedPortraitRewritePrompt);
@@ -1215,6 +1247,10 @@ export function AgentEditor() {
       setLocalIncludeOutfitInAvatars(true);
       setLocalUseCardReferenceInPortraits(false);
       setLocalRewritePortraitPrompts(false);
+      setLocalChangeOutfitsFromStory(false);
+      setLocalWardrobeInstruction("");
+      setLocalCharacterFieldsOff([]);
+      setLocalDefaultCustomFields("");
       setPortraitRewritePromptDraft("");
       setEditingPortraitRewritePrompt(false);
       setLocalUseAvatarReferences(defaultSettings.useAvatarReferences === true);
@@ -1296,6 +1332,10 @@ export function AgentEditor() {
       setLocalIncludeOutfitInAvatars(true);
       setLocalUseCardReferenceInPortraits(false);
       setLocalRewritePortraitPrompts(false);
+      setLocalChangeOutfitsFromStory(false);
+      setLocalWardrobeInstruction("");
+      setLocalCharacterFieldsOff([]);
+      setLocalDefaultCustomFields("");
       setPortraitRewritePromptDraft("");
       setEditingPortraitRewritePrompt(false);
       setLocalUseAvatarReferences(false);
@@ -1737,6 +1777,14 @@ export function AgentEditor() {
           enabled: localRewritePortraitPrompts,
           prompt: localPortraitRewritePrompt,
         }),
+        ...serializeTrackerWardrobeSettings({
+          enabled: localChangeOutfitsFromStory,
+          instruction: localWardrobeInstruction,
+        }),
+        ...serializeCharacterTrackerFieldSettings({
+          fieldsOff: localCharacterFieldsOff,
+          defaultCustomFields: localDefaultCustomFields,
+        }),
         ...(supportsImagePromptSettings
           ? {
               useAvatarReferences: localUseAvatarReferences,
@@ -1830,6 +1878,10 @@ export function AgentEditor() {
     localUseCardReferenceInPortraits,
     localRewritePortraitPrompts,
     localPortraitRewritePrompt,
+    localChangeOutfitsFromStory,
+    localWardrobeInstruction,
+    localCharacterFieldsOff,
+    localDefaultCustomFields,
     localUseAvatarReferences,
     localIncludeCharacterAppearance,
     localReferencePictureTarget,
@@ -2112,6 +2164,14 @@ export function AgentEditor() {
       ...serializeTrackerPortraitRewriteSettings({
         enabled: localRewritePortraitPrompts,
         prompt: localPortraitRewritePrompt,
+      }),
+      ...serializeTrackerWardrobeSettings({
+        enabled: localChangeOutfitsFromStory,
+        instruction: localWardrobeInstruction,
+      }),
+      ...serializeCharacterTrackerFieldSettings({
+        fieldsOff: localCharacterFieldsOff,
+        defaultCustomFields: localDefaultCustomFields,
       }),
       ...(supportsImagePromptSettings
         ? {
@@ -2555,6 +2615,22 @@ export function AgentEditor() {
             >
               <Save size="0.8125rem" /> <span className="max-md:hidden">{localizeUi("ui.noodle.noodlehome.save")}</span>
             </button>
+            {packageId && (
+              <button
+                type="button"
+                onClick={() =>
+                  openModal("docs-viewer", {
+                    packageId,
+                    packageName: storeEntry?.manifest.name ?? builtIn?.name ?? (localName.trim() || packageId),
+                  })
+                }
+                className="mari-editor-action inline-flex"
+                title={localizeUi("ui.agents.agentcatalogview.readHowThisAgentWorks")}
+                aria-label={localizeUi("ui.agents.agentcatalogview.readHowThisAgentWorks")}
+              >
+                <BookOpen size="0.9375rem" aria-hidden="true" />
+              </button>
+            )}
             <button
               onClick={handleExportAgent}
               className="mari-editor-action inline-flex"
@@ -2932,13 +3008,43 @@ export function AgentEditor() {
                   if (source.id === "characters" || source.id === "persona") {
                     const cardSource: AgentCardContextSource = source.id;
                     return (
-                      <AgentCardSourceRow
+                      <AgentSourceChoiceRow<AgentCardContextMode>
                         key={source.id}
                         label={localizeUi(source.label)}
                         description={localizeUi(source.description)}
                         value={getAgentCardContextMode(localContextSources, cardSource)}
+                        options={[
+                          { value: "off", label: localizeUi("ui.agents.agenteditor.cardSourceMode.off") },
+                          { value: "full", label: localizeUi("ui.agents.agenteditor.cardSourceMode.full") },
+                          { value: "publicFace", label: localizeUi("ui.agents.agenteditor.cardSourceMode.publicFace") },
+                        ]}
                         onChange={(mode) => {
                           setLocalContextSources((current) => setAgentCardContextMode(current, cardSource, mode));
+                          markDirty();
+                        }}
+                      />
+                    );
+                  }
+                  if (source.id === "activatedLorebookEntries") {
+                    return (
+                      <AgentSourceChoiceRow<AgentLorebookContextMode>
+                        key={source.id}
+                        label={localizeUi(source.label)}
+                        description={localizeUi(source.description)}
+                        value={getAgentLorebookContextMode(localContextSources)}
+                        options={[
+                          { value: "off", label: localizeUi("ui.agents.agenteditor.lorebookSourceMode.off") },
+                          {
+                            value: "beforeChat",
+                            label: localizeUi("ui.agents.agenteditor.lorebookSourceMode.beforeChat"),
+                          },
+                          {
+                            value: "afterChat",
+                            label: localizeUi("ui.agents.agenteditor.lorebookSourceMode.afterChat"),
+                          },
+                        ]}
+                        onChange={(mode) => {
+                          setLocalContextSources((current) => setAgentLorebookContextMode(current, mode));
                           markDirty();
                         }}
                       />
@@ -3469,6 +3575,127 @@ export function AgentEditor() {
                   description={localizeUi("ui.agents.agenteditor.addsOnlyMatchedVisibleNamesAsLinesLikeName")}
                 />
               </div>
+            </FieldGroup>
+          )}
+
+          {/* ── Character fields (Character Tracker only, #10266) ── */}
+          {(agentDetailId === "character-tracker" || dbConfig?.type === "character-tracker") && (
+            <FieldGroup
+              label={localizeUi("ui.agents.agenteditor.characterFields")}
+              icon={<ListChecks size="0.875rem" className="text-[var(--primary)]" />}
+              help={localizeUi("ui.agents.agenteditor.characterFieldsHelp")}
+            >
+              <div className="grid gap-2 sm:grid-cols-2">
+                {CHARACTER_TRACKER_FIELDS.map((field) => (
+                  <EditorSwitchRow
+                    key={field}
+                    label={localizeUi(`ui.agents.agenteditor.characterField.${field}`)}
+                    description={
+                      field === "appearance"
+                        ? localizeUi("ui.agents.agenteditor.characterField.appearanceDescription")
+                        : undefined
+                    }
+                    checked={!localCharacterFieldsOff.includes(field)}
+                    onChange={(checked) => {
+                      setLocalCharacterFieldsOff((fieldsOff) =>
+                        checked ? fieldsOff.filter((entry) => entry !== field) : [...fieldsOff, field],
+                      );
+                      markDirty();
+                    }}
+                  />
+                ))}
+              </div>
+              <label className="grid gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--secondary)] px-3 py-2.5">
+                <span className="text-xs font-medium text-[var(--foreground)]">
+                  {localizeUi("ui.agents.agenteditor.defaultCustomFields")}
+                </span>
+                <span className="text-[0.6875rem] leading-relaxed text-[var(--muted-foreground)]">
+                  {localizeUi("ui.agents.agenteditor.defaultCustomFieldsDescription")}
+                </span>
+                <textarea
+                  value={localDefaultCustomFields}
+                  onChange={(event) => {
+                    setLocalDefaultCustomFields(event.target.value);
+                    markDirty();
+                  }}
+                  placeholder={localizeUi("ui.agents.agenteditor.defaultCustomFieldsPlaceholder")}
+                  rows={3}
+                  className="min-h-[4.5rem] resize-y rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)] outline-none transition-colors placeholder:text-[var(--muted-foreground)]/45 focus:border-[var(--primary)]/50"
+                />
+              </label>
+            </FieldGroup>
+          )}
+
+          {/* ── Wardrobe: trackers that change the chat's outfits (#10134) ── */}
+          {(agentDetailId === "character-tracker" ||
+            dbConfig?.type === "character-tracker" ||
+            ((isCustomAgent || isNewCustomAgent) &&
+              localResultType === "character_tracker_update" &&
+              localCustomCapabilities.edit_trackers === true)) && (
+            <FieldGroup
+              label={localizeUi("ui.agents.agenteditor.wardrobe")}
+              icon={<Shirt size="0.875rem" className="text-[var(--primary)]" />}
+              help={localizeUi("ui.agents.agenteditor.wardrobeHelp")}
+            >
+              <EditorSwitchRow
+                label={localizeUi("ui.agents.agenteditor.changeOutfitsFromStory")}
+                description={localizeUi("ui.agents.agenteditor.changeOutfitsFromStoryDescription")}
+                checked={localChangeOutfitsFromStory}
+                onChange={(checked) => {
+                  setLocalChangeOutfitsFromStory(checked);
+                  markDirty();
+                }}
+              />
+              {(localChangeOutfitsFromStory || localWardrobeInstruction.trim()) && (
+                <div className="grid gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--secondary)] px-3 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[var(--foreground)]">
+                      {localizeUi("ui.agents.agenteditor.wardrobeInstruction")}
+                    </span>
+                    {isCustomTrackerWardrobeInstruction(localWardrobeInstruction) ? (
+                      <span className="flex items-center gap-1 rounded-lg bg-[var(--primary)]/10 px-2 py-0.5 text-[0.625rem] font-medium text-[var(--primary)]">
+                        <FileText size="0.625rem" /> {localizeUi("ui.agents.agenteditor.customOverride")}
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 rounded-lg bg-[var(--background)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--muted-foreground)] ring-1 ring-[var(--border)]">
+                        <Check size="0.625rem" /> {localizeUi("ui.agents.agenteditor.usingBuiltInDefault")}
+                      </span>
+                    )}
+                    <div className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalWardrobeInstruction(
+                          localWardrobeInstruction.trim() ? "" : DEFAULT_TRACKER_WARDROBE_INSTRUCTION,
+                        );
+                        markDirty();
+                      }}
+                      className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[0.625rem] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--foreground)]"
+                    >
+                      {localWardrobeInstruction.trim() ? (
+                        <>
+                          <RotateCcw size="0.625rem" /> {localizeUi("ui.agents.agenteditor.resetToDefault")}
+                        </>
+                      ) : (
+                        <>
+                          <FileText size="0.625rem" /> {localizeUi("ui.agents.agenteditor.copyDefaultToEdit")}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <textarea
+                    aria-label={localizeUi("ui.agents.agenteditor.wardrobeInstruction")}
+                    value={localWardrobeInstruction}
+                    onChange={(event) => {
+                      setLocalWardrobeInstruction(event.target.value);
+                      markDirty();
+                    }}
+                    placeholder={DEFAULT_TRACKER_WARDROBE_INSTRUCTION}
+                    rows={5}
+                    className="min-h-[6rem] resize-y rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs text-[var(--foreground)] outline-none transition-colors placeholder:text-[var(--muted-foreground)]/45 focus:border-[var(--primary)]/50"
+                  />
+                </div>
+              )}
             </FieldGroup>
           )}
 
@@ -5439,24 +5666,28 @@ function EditorSwitchRow({
   );
 }
 
-/** The Characters and Persona context sources: Off, Full card or Public Face (#9426). */
-function AgentCardSourceRow({
+/**
+ * A context source with a three-way choice whose first option is off: Characters and Persona (Off, Full card,
+ * Public Face, #9426) and Activated lorebook entries (Off, Before chat, After chat, #10162).
+ */
+function AgentSourceChoiceRow<T extends string>({
   label,
   description,
   value,
+  options,
   onChange,
 }: {
   label: string;
   description: string;
-  value: AgentCardContextMode;
-  onChange: (mode: AgentCardContextMode) => void;
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (mode: T) => void;
 }) {
-  const { t: localizeUi } = useUiTranslation();
   return (
     <div
       className={cn(
         "flex w-full flex-col gap-2 rounded-xl p-3 text-left text-xs ring-1",
-        value === "off"
+        value === options[0]?.value
           ? "bg-[var(--secondary)]/55 text-[var(--muted-foreground)] ring-[var(--border)]"
           : "bg-[var(--primary)]/10 text-[var(--foreground)] ring-[var(--primary)]/40",
       )}
@@ -5468,16 +5699,7 @@ function AgentCardSourceRow({
           {description}
         </span>
       </div>
-      <CommandCenterSegmentedChoice<AgentCardContextMode>
-        value={value}
-        label={label}
-        onValueChange={onChange}
-        options={[
-          { value: "off", label: localizeUi("ui.agents.agenteditor.cardSourceMode.off") },
-          { value: "full", label: localizeUi("ui.agents.agenteditor.cardSourceMode.full") },
-          { value: "publicFace", label: localizeUi("ui.agents.agenteditor.cardSourceMode.publicFace") },
-        ]}
-      />
+      <CommandCenterSegmentedChoice<T> value={value} label={label} onValueChange={onChange} options={options} />
     </div>
   );
 }

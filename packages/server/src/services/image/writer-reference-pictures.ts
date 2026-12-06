@@ -22,6 +22,7 @@ import {
   type IllustratorPersonaReference,
 } from "./illustrator-references.js";
 import { logger } from "../../lib/logger.js";
+import { readLorebookReferenceImages, type LorebookImageEntry } from "../generation/lorebook-image-prompt.js";
 import type { BaseLLMProvider, ChatMessage } from "../llm/base-provider.js";
 import { withLorebookImageCompatibility } from "../llm/lorebook-image-provider.js";
 import { getSharp } from "../../utils/sharp.js";
@@ -148,6 +149,27 @@ export function withWriterReferenceFallback(
   });
 }
 
+/**
+ * Writer reference pictures (V-102 Fallback A) on one prompt writer call: when the memory carries
+ * pictures (the image connection drops them, so the writer sees them), attaches them, wraps the
+ * provider in the refusal fallback and logs the attach. Unchanged when there are none.
+ */
+export function withWriterReferencePictures(
+  messages: ChatMessage[],
+  provider: BaseLLMProvider,
+  memory: Record<string, unknown>,
+  visionKey: string,
+  logLabel: string,
+): { messages: ChatMessage[]; provider: BaseLLMProvider } {
+  const payload = readWriterReferencePayload(memory);
+  if (!payload) return { messages, provider };
+  logWriterReferenceAttach(logLabel, payload);
+  return {
+    messages: attachWriterReferencePictures(messages, payload),
+    provider: withWriterReferenceFallback(provider, payload, visionKey),
+  };
+}
+
 /** One line per request that carries pictures; a writer that refuses them logs its own line (withWriterReferenceFallback). */
 export function logWriterReferenceAttach(where: string, payload: WriterReferencePayload): void {
   const bytes = payload.pictures.reduce(
@@ -208,8 +230,13 @@ type CollectWriterReferenceArgs = {
   cast: { chatCharacters: IllustratorChatCharacterReference[]; persona: IllustratorPersonaReference | null };
   references: Pick<
     Parameters<typeof resolveIllustratorCharacterReferences>[0],
-    "charactersStore" | "chatScope" | "characterGallery" | "personaGallery"
+    "charactersStore" | "chatScope" | "chatProjection" | "characterGallery" | "personaGallery"
   >;
+  /**
+   * The activated lorebook entries with pictures (#10096). Their pictures fill what the cast leaves, so a target that
+   * holds them back from the image model ("Prompt writer", or "Automatic" without references) sends them here.
+   */
+  lorebookImageEntries?: () => Promise<readonly LorebookImageEntry[] | null | undefined>;
 };
 
 /** Never fails the run: pictures that can't be read leave the writer without them (a cancel still cancels). */
@@ -272,6 +299,14 @@ async function collectWriterReferencePicturesOrThrow(
     if (pictures.length >= WRITER_REFERENCE_MAX_PICTURES) break;
     const dataUrl = await prepareWriterReferencePicture(image);
     if (dataUrl) pictures.push({ label: resolution.referenceNames[index] ?? "reference", dataUrl });
+  }
+  const room = WRITER_REFERENCE_MAX_PICTURES - pictures.length;
+  if (room > 0 && args.lorebookImageEntries) {
+    const lorebook = await readLorebookReferenceImages((await args.lorebookImageEntries()) ?? [], room);
+    for (const [index, image] of lorebook.images.entries()) {
+      const dataUrl = await prepareWriterReferencePicture(image);
+      if (dataUrl) pictures.push({ label: lorebook.labels[index] ?? "lorebook reference", dataUrl });
+    }
   }
   if (pictures.length === 0) {
     logger.info("[writer-references] Skipped: no reference pictures for %s", requestedNames.join(", ") || "the cast");

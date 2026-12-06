@@ -1,5 +1,5 @@
 // DJ Mari - Spotify playlist composer
-import { PROVIDERS, localAuthProviderBaseUrl } from "@marinara-engine/shared";
+import { PROVIDERS, localAuthProviderBaseUrl, readCardFields } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { logger } from "../../lib/logger.js";
 import { createLLMProvider } from "../llm/provider-registry.js";
@@ -461,7 +461,7 @@ async function resolveMostRecentPersona(
 ): Promise<PersonaRow | null> {
   for (const chat of chats) {
     if (!chat.personaId) continue;
-    const persona = await charactersStorage.getPersona(chat.personaId);
+    const persona = await charactersStorage.getPersona(chat.personaId, chat.id);
     if (persona) return persona;
   }
 
@@ -528,14 +528,15 @@ function findMostUsedCharacter(chats: ChatRow[], characters: ReturnType<typeof p
 async function buildDjMariContext(db: DB, credentials: SpotifyCredentialsResult) {
   const chatsStorage = createChatsStorage(db);
   const charactersStorage = createCharactersStorage(db);
-  const [chats, characterRows, likedSongs] = await Promise.all([
-    chatsStorage.list(),
-    charactersStorage.list(),
-    fetchLikedSongExamples(credentials),
-  ]);
+  const [chats, likedSongs] = await Promise.all([chatsStorage.list(), fetchLikedSongExamples(credentials)]);
+  // The library plus every chat's cast, so a cast card moved to Personas keeps its name here (#10015, D4c).
+  const characterRows = await charactersStorage.listIncluding(
+    chats.flatMap((chat) => parseStringArray(chat.characterIds)),
+  );
   const characters = characterRows.map(parseCharacter);
   const characterNames = new Map(characters.map((character) => [character.id, character.name]));
-  const persona = await resolveMostRecentPersona(chats, charactersStorage);
+  const personaRow = await resolveMostRecentPersona(chats, charactersStorage);
+  const persona = personaRow ? readCardFields(personaRow.data) : null;
   const recentChats = await buildRecentChatContext({
     chats,
     chatsStorage,

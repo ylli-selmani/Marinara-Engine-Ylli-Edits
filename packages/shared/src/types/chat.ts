@@ -22,6 +22,7 @@ import type {
   RoleplayCommandToggles,
   RoleplayDocument,
   RoleplayPrivateCommand,
+  RoleplaySoundSource,
 } from "./roleplay-command.js";
 
 export type { SpotifySourceType } from "./spotify.js";
@@ -541,6 +542,8 @@ export interface ChatMetadata {
   groupSpeakerNamesInHistory?: boolean;
   /** Roleplay individual mode: add the other active characters' Public Faces to each responder's prompt (#9425). */
   groupPublicFacesEnabled?: boolean;
+  /** Roleplay: send the persona's Public Face, when it has one, in place of its card fields (#10252). */
+  personaPublicFaceEnabled?: boolean;
   /** Group individual mode response order: "sequential" or "smart" (agent-decided) */
   groupResponseOrder?: GroupResponseOrder;
   /** When true/omitted, individual group turns append a responding-character instruction to the prompt. */
@@ -680,6 +683,8 @@ export interface ChatMetadata {
   roleplayDocumentAudience?: RoleplayCommandAudience;
   roleplayWhisperAudience?: RoleplayCommandAudience;
   roleplaySoundConnectionId?: string | null;
+  /** Where a [sound] cue's clip comes from: the Game Assets library only, or the library and then generation. Missing = "library_then_generate". */
+  roleplaySoundSource?: RoleplaySoundSource;
   /** Show each illustrate command's images inside the message, where the command was written. */
   roleplayIllustrateInline?: boolean;
   /** Chat-scoped Intiface Central WebSocket URL for haptic manual and auto-connect. */

@@ -3,8 +3,8 @@ import type { SceneIllustrationCharacterPrompt } from "../types/sidecar.js";
 
 /**
  * The outgoing image request a chat gallery image was rendered from, saved so the
- * image can be regenerated faithfully (#7767). Provider, model and size live on the
- * gallery row itself.
+ * image can be regenerated faithfully (#7767). Provider, model and the output
+ * dimensions live on the gallery row itself.
  *
  * The record identifies the connection and request saved by the generation flow.
  * When that flow records a fallback result, regeneration starts from that fallback request.
@@ -33,12 +33,18 @@ export interface ChatImageGenerationRecord {
     locationImageId: string | null;
     /** Activated lorebook entries' pictures sent after the others (#9698); absent when none were. */
     lorebookImagePaths?: string[];
+    /** Wardrobe pictures sent (#10096); absent when none were. */
+    wardrobeImagePaths?: string[];
+    /** Characters and the persona whose own picture a worn Form's replaced (#10096). */
+    wardrobeReplacedIds?: string[];
   };
   /**
    * Set for a looping GIF (`ImageGenRequest.animation`). A GIF is drawn from the prompt alone, so it names no references.
    * Nothing writes it yet: the first feature that saves a GIF to a chat also makes Regenerate forward it (#8870).
    */
   animation?: ImageAnimation;
+  /** Canvas to use for regeneration. Older rows used their width and height for this. */
+  requestSize?: { width: number; height: number };
   /** Provider seed sent to generate the image when known (e.g. native NovelAI). */
   seed?: number;
 }
@@ -55,7 +61,10 @@ export type ChatImageGenerationRecordInput = {
   referencePersonaSource?: ChatImageReferenceSource | null;
   locationImageId?: string | null;
   lorebookImagePaths?: readonly string[] | null;
+  wardrobeImagePaths?: readonly string[] | null;
+  wardrobeReplacedIds?: readonly string[] | null;
   animation?: ImageAnimation | null;
+  requestSize?: ChatImageGenerationRecord["requestSize"];
   seed?: number | null;
 };
 
@@ -101,6 +110,12 @@ function readAnimation(value: unknown): ImageAnimation | null {
   };
 }
 
+/** Like readIds, but keeps duplicates: wardrobe paths pair with their owners by index (#10096). */
+function readPaths(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map(readTrimmed).filter((path): path is string => path !== null);
+}
+
 function readIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.map(readTrimmed).filter((id): id is string => id !== null))];
@@ -110,11 +125,22 @@ function readSeed(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff ? value : undefined;
 }
 
+function readRequestSize(value: unknown): ChatImageGenerationRecord["requestSize"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { width, height } = value as Record<string, unknown>;
+  if (typeof width !== "number" || !Number.isSafeInteger(width) || width <= 0) return undefined;
+  if (typeof height !== "number" || !Number.isSafeInteger(height) || height <= 0) return undefined;
+  return { width, height };
+}
+
 /** Build the record a gallery row stores for a freshly generated image. */
 export function buildChatImageGenerationRecord(input: ChatImageGenerationRecordInput): ChatImageGenerationRecord {
   const animation = readAnimation(input.animation);
   const seed = readSeed(input.seed);
+  const requestSize = readRequestSize(input.requestSize);
   const lorebookImagePaths = readIds(input.lorebookImagePaths);
+  const wardrobeImagePaths = readPaths(input.wardrobeImagePaths);
+  const wardrobeReplacedIds = readIds(input.wardrobeReplacedIds);
   return {
     version: 1,
     prompt: readTrimmed(input.prompt),
@@ -131,8 +157,11 @@ export function buildChatImageGenerationRecord(input: ChatImageGenerationRecordI
             : null,
           locationImageId: readTrimmed(input.locationImageId),
           ...(lorebookImagePaths.length ? { lorebookImagePaths } : {}),
+          ...(wardrobeImagePaths.length ? { wardrobeImagePaths } : {}),
+          ...(wardrobeReplacedIds.length ? { wardrobeReplacedIds } : {}),
         },
     ...(animation ? { animation } : {}),
+    ...(requestSize ? { requestSize } : {}),
     ...(seed !== undefined ? { seed } : {}),
   };
 }
@@ -167,7 +196,12 @@ export function parseChatImageGenerationRecord(value: unknown): ChatImageGenerat
     referencePersonaSource: readReferenceSource(references.personaSource),
     locationImageId: typeof references.locationImageId === "string" ? references.locationImageId : null,
     lorebookImagePaths: Array.isArray(references.lorebookImagePaths) ? (references.lorebookImagePaths as string[]) : [],
+    wardrobeImagePaths: Array.isArray(references.wardrobeImagePaths) ? (references.wardrobeImagePaths as string[]) : [],
+    wardrobeReplacedIds: Array.isArray(references.wardrobeReplacedIds)
+      ? (references.wardrobeReplacedIds as string[])
+      : [],
     animation: readAnimation(record.animation),
+    requestSize: readRequestSize(record.requestSize),
     seed: readSeed(record.seed),
   });
 }

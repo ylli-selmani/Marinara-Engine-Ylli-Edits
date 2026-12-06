@@ -44,6 +44,10 @@ The panel has four tabs: **Prompts**, **Regexes**, **Tools** and **Profiles**. E
 
 Each row shows the name, wrap format, section count and author. A **DEFAULT** badge marks the starred default. Click a row to open it.
 
+### Float the Presets panel (computer)
+
+Click **Float Presets** in the panel's header (the picture-in-picture button), or pull the header firmly, to open the panel in its own window beside your work. Stretched wide, each tab's list shows its rows in two columns, and three in a very wide window. Moving, docking and closing work as for Settings: see [Float a panel beside your work](../settings/settings-overview.md#float-a-panel-beside-your-work-computer).
+
 ## The Preset Editor's tabs
 
 | Tab | What it holds |
@@ -80,7 +84,20 @@ A preset can carry a story style, violence level and content boundaries into Gam
 
 When you pick the preset for a game, in the setup wizard or in **Chat Settings → Prompt Preset**, the game takes the preset's story style and violence. The preset's boundaries are added to the ones the game already has, so none of the game's own boundaries are removed. Later edits to the preset do not change games that already picked it. The setting is kept when you duplicate, export or import the preset.
 
-The built-in **Marinara's Universal Preset** supplies prompt text but no generation parameters. Its older saved sampling, reasoning, formatting and token settings are ignored, and your account settings, chat overrides and app defaults apply instead. Make an editable copy to customize it.
+## Edit Marinara's Universal Preset
+
+**Marinara's Universal Preset** is the built-in preset, marked **Built-in** in the **Presets** panel. Open it and edit it like any other preset. Your edits stay when you update Marinara.
+
+To undo your edits, put the built-in version back:
+
+1. Open the preset. Once it differs from the built-in version, a circular-arrow icon (tooltip **Restore defaults**) shows in the top bar.
+2. Click it, then click **Restore defaults** to confirm. Your saved and unsaved edits to the preset are replaced.
+
+Deleting the preset from the **Presets** panel also restores its defaults instead of removing it, so chats that use it keep it.
+
+When an update brings a new version of the preset, Marinara applies it only if you have not edited the preset. If you have, your edits stay, and **Restore defaults** brings in the new version.
+
+The preset supplies prompt text but no generation parameters, so its **Parameters** tab has no settings. Its older saved sampling, reasoning, formatting and token settings are ignored, and your account settings, chat overrides and app defaults apply instead.
 
 ## Sections and markers
 
@@ -105,9 +122,10 @@ A **Prompt Block** is text you write: system instructions, tone rules, anything 
 
 A marker row shows a **MARKER** badge. You cannot type into most markers. Use **Lorebook Marker (All)** unless you want to split lorebook entries into before and after.
 
-Three rarer markers:
+Four rarer markers:
 
 - **Current Scene Summary** and **Recalled Scenes** place the summaries that Advanced Memory Recall makes. Without a **Recalled Scenes** marker, they appear before the chat history. See [Memory](../agents/memory.md).
+- **Current Wardrobe** places the note on what this chat has everyone wear. Without this marker, it goes right after the chat history. Hide the marker to leave the note out. See [Creating and Editing Characters](../characters/creating-and-editing-characters.md).
 - **ID Macro Cards** places character cards that you pull into a prompt by typing a character's card ID in double braces. Without this marker, they go at the default place. See [Prompt Macros](macros.md).
 
 Without an enabled **Dialogue Examples** marker, non-empty example dialogue is added to **Character Info** after the scenario, in the preset's wrap format. Add the marker to choose the placement. Marinara never includes it twice.

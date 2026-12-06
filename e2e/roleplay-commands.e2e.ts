@@ -103,10 +103,14 @@ for (const mode of ["roleplay", "conversation"] as const) {
     // A message without macros must not wait.
     let releasePersonas = () => {};
     const personasHeld = new Promise<void>((resolve) => (releasePersonas = resolve));
-    await page.route("**/api/characters/personas/list", async (route) => {
-      await personasHeld;
-      await route.continue();
-    });
+    // The persona list is the persona library's card list (#10015 D4b), read in pages.
+    await page.route(
+      (url) => url.pathname === "/api/characters" && url.searchParams.get("library") === "persona",
+      async (route) => {
+        await personasHeld;
+        await route.continue();
+      },
+    );
     try {
       await openChat(page, chat.id, {
         chatHelpSeenModes: ["roleplay", "conversation"],
@@ -473,7 +477,12 @@ async function openChat(page: Page, chatId: string, state = {}) {
   await page.goto("/");
 }
 
-async function createFixture(request: APIRequestContext, baseUrl: string, names: string[]) {
+async function createFixture(
+  request: APIRequestContext,
+  baseUrl: string,
+  names: string[],
+  mode: "roleplay" | "conversation" = "roleplay",
+) {
   const resources: string[] = [];
   const create = async (path: string, data: unknown) => {
     const response = await request.post(path, { data });
@@ -495,7 +504,7 @@ async function createFixture(request: APIRequestContext, baseUrl: string, names:
   for (const name of names) characters.push(await create("/api/characters", { data: { name } }));
   const chat = await create("/api/chats", {
     name: "Roleplay command proof",
-    mode: "roleplay",
+    mode,
     characterIds: characters.map((character) => character.id),
     connectionId: connection.id,
   });
@@ -601,6 +610,90 @@ for (const responseOrder of ["manual", "smart"] as const) {
     }
   });
 }
+
+test("Conversation Trigger Response makes the chosen character reply now, guided by the draft (#10225)", async ({
+  page,
+  request,
+}, info) => {
+  const provider = createServer(async (incoming, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+    const content = "Alice answers.";
+    if (JSON.parse(Buffer.concat(chunks).toString() || "{}").stream) {
+      response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      response.end(
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+      );
+    } else {
+      response.writeHead(200, { "content-type": "application/json", connection: "close" });
+      response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }));
+    }
+  });
+  await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  const address = provider.address();
+  if (!address || typeof address === "string") throw new Error("Fixture did not bind");
+  const fixture = await createFixture(request, `http://127.0.0.1:${address.port}/v1`, ["Alice", "Bob"], "conversation");
+  const { chat, characters } = fixture;
+  const [alice, bob] = characters;
+  try {
+    // Busy: a mention of Bob waits 30 to 90 seconds before he replies.
+    const busy = await request.patch(`/api/characters/${bob.id}`, {
+      data: {
+        data: {
+          extensions: {
+            conversationStatusOverride: {
+              status: "dnd",
+              activity: null,
+              createdAt: new Date().toISOString(),
+              expiresAt: null,
+            },
+          },
+        },
+        skipVersionSnapshot: true,
+      },
+    });
+    expect(busy.ok(), await busy.text()).toBeTruthy();
+    await openChat(page, chat.id, { chatHelpSeenModes: ["conversation"], guideGenerations: true });
+    const composer = page.locator("textarea[data-chat-composer]");
+    await composer.fill("@Bob are you there?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByText("Bob is busy", { exact: false })).toBeVisible();
+    await composer.fill("Answer Bob's question.");
+    await page.getByRole("button", { name: "Trigger character response (guided)", exact: true }).click();
+    const menu = page.getByText("Trigger Response", { exact: true }).locator("..");
+    // Smart picks for one Roleplay turn only.
+    await expect(menu.getByRole("button", { name: "Smart", exact: true })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("conversation-trigger.png"), animations: "disabled" });
+    const generate = page.waitForRequest((req) => req.url().endsWith("/api/generate") && req.method() === "POST");
+    await menu.getByRole("button", { name: /Alice/u }).click();
+    expect((await generate).postDataJSON()).toMatchObject({
+      chatId: chat.id,
+      forCharacterId: alice.id,
+      skipPresenceDelay: true,
+      generationGuideSource: "guide",
+      generationGuide: expect.stringContaining("Answer Bob's question."),
+    });
+    await expect
+      .poll(async () =>
+        (
+          (await (await request.get(`/api/chats/${chat.id}/messages`)).json()) as Array<{
+            role: string;
+            characterId: string | null;
+          }>
+        )
+          .filter((row) => row.role === "assistant")
+          .map((row) => row.characterId),
+      )
+      .toEqual([alice.id]);
+    // Bob's waiting reply was dropped, and the draft stays for the next turn.
+    await expect(page.getByText("Bob is busy", { exact: false })).toHaveCount(0);
+    await expect(composer).toHaveValue("Answer Bob's question.");
+  } finally {
+    await fixture.cleanup();
+    provider.closeAllConnections();
+    await new Promise<void>((resolve) => provider.close(() => resolve()));
+  }
+});
 
 for (const presentation of ["classic", "visual-novel"] as const) {
   test(`Roleplay whispers reveal only on screen and preserve recipient privacy (${presentation})`, async ({
@@ -1676,7 +1769,8 @@ test("Roleplay commands default off, scope private notes, and follow swipes and 
 });
 
 test("Roleplay sound commands reuse cached audio and play the attachment URL", async ({ page, request }, testInfo) => {
-  const description = `A clear bell rings for ${testInfo.project.name}`;
+  // No word here matches a bundled sound effect, so the library has nothing and the cached clip answers.
+  const description = `A clear bell chimes for ${testInfo.project.name}`;
   const hash = createHash("sha256").update(`sfx\0${description.toLowerCase()}`).digest("hex");
   const relativePath = `sfx/generated/${hash}.mp3`;
   const audioUrl = `/api/game-assets/file/${relativePath}`;

@@ -18,7 +18,8 @@ import { api, ApiError, isRequestTimeoutError, requestTimeoutSignal } from "../l
 import { EXPORT_FAILED_TOAST_ID } from "../lib/file-download";
 import { translate } from "../localization/i18n";
 import { useChatStore } from "../stores/chat.store";
-import { readChatMetadata } from "../lib/chat-wizard-defaults";
+import { chatKeys } from "../lib/chat-keys";
+import { readChatMetadata, remapChatWizardDefaultsChoices } from "../lib/chat-wizard-defaults";
 import { useAgentStore } from "../stores/agent.store";
 import { useGameStateStore } from "../stores/game-state.store";
 import { useEncounterStore } from "../stores/encounter.store";
@@ -37,6 +38,8 @@ import { trackChatMetadataSave, waitForPendingChatMetadataSaves } from "../lib/c
 import { isMessageHidden } from "../lib/message-visibility";
 import { copyLocalSpriteVisualSettings } from "../components/chat/local-sprite-visual-settings";
 import { lorebookKeys } from "./use-lorebooks";
+import { characterKeys } from "./use-characters";
+import { personaCacheKeys } from "../lib/persona-cache";
 import { achievementKeys, trackAchievementEvent } from "./use-achievements";
 import {
   agentLorebookAttachmentPatchesSchema,
@@ -64,31 +67,13 @@ import type {
   ChatPersonaAttributionsSummary,
   ReassignMessagePersonaInput,
   PeekPromptMessage,
+  RestoredStockPreset,
 } from "@marinara-engine/shared";
 
 import { useRollingBackfillStore } from "../stores/backfill.store";
 import { homeFeedKeys } from "./use-home-feed";
 
-export const chatKeys = {
-  all: ["chats"] as const,
-  list: () => [...chatKeys.all, "list"] as const,
-  detail: (id: string) => [...chatKeys.all, "detail", id] as const,
-  messages: (chatId: string) => [...chatKeys.all, "messages", chatId] as const,
-  /** Under `messages`, so whatever refreshes the transcript refreshes this count too. */
-  summaryBacklog: (chatId: string, coverageKey: string) =>
-    [...chatKeys.messages(chatId), "summaryBacklog", coverageKey] as const,
-  messageCount: (chatId: string) => [...chatKeys.all, "messageCount", chatId] as const,
-  trash: (chatId: string) => [...chatKeys.all, "trash", chatId] as const,
-  messagePeek: (chatId: string) => [...chatKeys.all, "messagePeek", chatId] as const,
-  messageSearch: (chatId: string) => [...chatKeys.all, "messageSearch", chatId] as const,
-  professorMari: () => [...chatKeys.all, "professorMari"] as const,
-  personaAttributions: (chatId: string) => [...chatKeys.all, "personaAttributions", chatId] as const,
-  memories: (chatId: string) => [...chatKeys.all, "memories", chatId] as const,
-  notes: (chatId: string) => [...chatKeys.all, "notes", chatId] as const,
-  group: (groupId: string) => [...chatKeys.all, "group", groupId] as const,
-  /** Under `group`, so anything that invalidates a group (branching, deleting) redraws its graph too. */
-  branchGraph: (groupId: string) => [...chatKeys.group(groupId), "branchGraph"] as const,
-};
+export { chatKeys } from "../lib/chat-keys";
 
 export const conversationStatusKeys = {
   all: ["conversation-status"] as const,
@@ -944,6 +929,8 @@ export function useCreateChat() {
       connectionId?: string | null;
       personaId?: string | null;
       personaCharacterId?: string | null;
+      /** The player card from either library; the server files it by the card's library (#10015, D5). */
+      playerCardId?: string | null;
       promptPresetId?: string | null;
     }) => api.post<Chat>("/chats", data),
     onSuccess: (chat) => {
@@ -1132,6 +1119,8 @@ export function useUpdateChat() {
       promptPresetId?: string | null;
       personaId?: string | null;
       personaCharacterId?: string | null;
+      /** The player card from either library; the server files it by the card's library (#10015, D5). */
+      playerCardId?: string | null;
       characterIds?: string[];
     }) => api.patch<Chat>(`/chats/${id}`, data),
     // While pending, a new name shows at once through usePendingChatNames; a failed rename just stops showing.
@@ -1148,7 +1137,7 @@ export function useUpdateChat() {
         qc.invalidateQueries({ queryKey: chatKeys.messages(vars.id) });
         qc.invalidateQueries({ queryKey: chatKeys.messageCount(vars.id) });
       }
-      if (vars.personaId !== undefined || vars.personaCharacterId !== undefined) {
+      if (vars.personaId !== undefined || vars.personaCharacterId !== undefined || vars.playerCardId !== undefined) {
         qc.invalidateQueries({ queryKey: chatKeys.messages(vars.id) });
         qc.invalidateQueries({ queryKey: chatKeys.messageCount(vars.id) });
         qc.invalidateQueries({ queryKey: chatKeys.messagePeek(vars.id) });
@@ -1668,6 +1657,9 @@ export function useDeleteMessage(chatId: string | null) {
         qc.invalidateQueries({ queryKey: chatKeys.list() });
         qc.invalidateQueries({ queryKey: chatKeys.detail(chatId) });
         qc.invalidateQueries({ queryKey: lorebookKeys.active(chatId) });
+        // The server prunes the chat's Advanced Memory with the messages (#10270).
+        qc.invalidateQueries({ queryKey: ["advanced-memory", chatId] });
+        qc.invalidateQueries({ queryKey: ["advanced-memory-sources", chatId] });
       }
     },
   });
@@ -1700,6 +1692,9 @@ export function useDeleteMessages(chatId: string | null) {
         qc.invalidateQueries({ queryKey: chatKeys.list() });
         qc.invalidateQueries({ queryKey: chatKeys.detail(chatId) });
         qc.invalidateQueries({ queryKey: lorebookKeys.active(chatId) });
+        // The server prunes the chat's Advanced Memory with the messages (#10270).
+        qc.invalidateQueries({ queryKey: ["advanced-memory", chatId] });
+        qc.invalidateQueries({ queryKey: ["advanced-memory-sources", chatId] });
       }
     },
   });
@@ -2106,6 +2101,10 @@ export function useBranchChat() {
       if (newChat?.groupId) {
         qc.invalidateQueries({ queryKey: chatKeys.group(newChat.groupId) });
       }
+      // The branch adds itself to the cards' Card Field Alternative picks. A pick saves the card's whole
+      // list from this cache, so a stale copy would erase the branch's picks.
+      qc.invalidateQueries({ queryKey: characterKeys.all });
+      qc.invalidateQueries({ queryKey: personaCacheKeys.list });
     },
   });
 }
@@ -2191,6 +2190,7 @@ export type ExpungeJobStatus = {
   startedAt: string;
   finishedAt: string | null;
   error: string | null;
+  result?: { restoredStockPreset?: Pick<RestoredStockPreset, "id" | "choiceRemaps"> } | null;
 };
 
 export type ExpungeStatus = {
@@ -2225,7 +2225,15 @@ export function useExpungeStatus() {
     runningJobIdsSeen.delete(job.id);
     setFinished(job);
     if (job.state === "done") {
-      void resetClientAfterExpunge(qc).then(() => qc.setQueryData(expungeStatusKey, { job, interrupted: null }));
+      void resetClientAfterExpunge(qc).then(() => {
+        qc.setQueryData(expungeStatusKey, { job, interrupted: null });
+        // Clearing presets restored the built-in one, which moved the selections stored for it to new option text.
+        const restored = job.result?.restoredStockPreset;
+        const remapped =
+          restored &&
+          remapChatWizardDefaultsChoices(useUIStore.getState().chatWizardDefaults, restored.id, restored.choiceRemaps);
+        if (remapped) useUIStore.setState({ chatWizardDefaults: remapped });
+      });
     }
   }, [job, qc]);
   if (job?.state === "running") runningJobIdsSeen.add(job.id);

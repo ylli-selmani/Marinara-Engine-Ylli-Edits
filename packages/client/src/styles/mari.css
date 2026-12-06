@@ -298,6 +298,13 @@ html[data-marinara-effects-paused="true"] .mari-workspace-glow-band::after {
   animation: mari-edge-waver 6s ease-in-out infinite alternate;
 }
 
+/* The omnibar as a modal (her window, or search; GlobalOmnibar sets the flag) covers the bar on a phone and dims and
+   blurs it on a computer, so the line holds still under it: its waver repainted the page beneath her window 60 times
+   a second while she worked (#10139). Her companion and floating windows leave the bar in view, and there it moves. */
+html[data-marinara-omnibar-modal="true"] .mari-topbar-edge-glow[data-state="working"] {
+  animation-play-state: paused;
+}
+
 .mari-topbar-edge-glow[data-state="approval"] {
   opacity: 0.6;
 }
@@ -2910,8 +2917,8 @@ html[data-marinara-effects-paused="true"] .mari-status-shimmer[data-active="true
 }
 
 /* M17: the line and cards wait (at their first frame) until the pull's circle has become her sprite. */
-html[data-mari-pull-landing] .mari-arrival-content,
-html[data-mari-pull-landing] .mari-arrival-content * {
+[data-mari-pull-landing] .mari-arrival-content,
+[data-mari-pull-landing] .mari-arrival-content * {
   animation-play-state: paused;
 }
 
@@ -5526,10 +5533,10 @@ html[data-marinara-effects-paused="true"] .mari-workspace-portrait img {
    the overlay around her lets presses through to the app. */
 [data-component="GlobalOmnibar"][data-pane="mari"][data-mari-float] > .mari-float-panel {
   position: fixed;
-  left: var(--mari-float-left, 12px);
-  top: var(--mari-float-top, 12px);
-  width: var(--mari-float-width, 44rem);
-  height: var(--mari-float-height, 48rem);
+  left: 12px;
+  top: 12px;
+  width: 44rem;
+  height: 48rem;
   max-width: none;
   max-height: none;
   border-radius: 1rem;
@@ -5587,23 +5594,32 @@ html[data-marinara-effects-paused="true"] .mari-workspace-portrait img {
   touch-action: none;
 }
 
+/* Held while she moves, she lifts a little (use-snap-float sets data-snap-float-moving), so the zone outline under
+   her shows at her edges even when she is as big as the zone. Floating Settings does the same (globals.css). */
+[data-mari-float][data-snap-float-moving] > .mari-float-panel {
+  scale: 0.96;
+  transform-origin: top center;
+  transition: scale 150ms ease-out;
+}
+
 /* A dropped window glides into its zone or spot (use-mari-float sets data-float-settling for one glide). */
 [data-mari-float][data-float-settling] > :is(.mari-float-panel, .mari-float-frame) {
   transition:
     left 200ms ease-out,
     top 200ms ease-out,
     width 200ms ease-out,
-    height 200ms ease-out;
+    height 200ms ease-out,
+    scale 150ms ease-out;
 }
 
 /* Her resize handles: the chat windows' ones (.mari-window__resize-handle, globals.css), in a frame over her
    panel so they sit on its border like theirs; the panel clips its rounded corners. Above her, under nothing. */
 [data-mari-float] > .mari-float-frame {
   position: fixed;
-  left: var(--mari-float-left, 12px);
-  top: var(--mari-float-top, 12px);
-  width: var(--mari-float-width, 44rem);
-  height: var(--mari-float-height, 48rem);
+  left: 12px;
+  top: 12px;
+  width: 44rem;
+  height: 48rem;
   pointer-events: none;
 }
 .mari-float-frame > .mari-window__resize-handle {
@@ -5615,52 +5631,20 @@ html[data-marinara-effects-paused="true"] .mari-workspace-portrait img {
   pointer-events: auto;
 }
 
-/* Where a drop at this edge would snap her: it grows out of her window into the zone, like Windows Snap.
-   Fill and outline follow the chat chrome accent. */
+/* Where a drop at this edge would snap her: the shared outline (.mari-snap-zone-preview, globals.css), under her
+   window, which comes first in the overlay. Until a drag first moves it, it sits on her window (the overlay's
+   --mari-float-* rect), so the first zone grows out of her and not out of the screen corner. */
 .mari-float-zone-preview {
-  position: fixed;
-  /* Under her window, which comes first in the overlay. */
   z-index: -1;
-  left: var(--mari-float-left, 0);
-  top: var(--mari-float-top, 0);
-  width: var(--mari-float-width, 0);
-  height: var(--mari-float-height, 0);
-  border-radius: 1rem;
-  background: color-mix(in oklab, var(--marinara-chat-chrome-accent) 14%, transparent);
-  pointer-events: none;
-  opacity: 0;
-  /* Hidden, it only fades: it rides along with her without moving visibly (use-mari-float). */
-  transition: opacity 120ms ease-out;
-}
-.mari-float-zone-preview[data-shown="true"] {
-  transition:
-    left 180ms ease-out,
-    top 180ms ease-out,
-    width 180ms ease-out,
-    height 180ms ease-out,
-    opacity 150ms ease-out;
-}
-.mari-float-zone-preview::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  padding: 2px;
-  border-radius: inherit;
-  /* The solid accent: it follows the theme and the accent pulse. The accent-gradient token is a fixed
-     rainbow when the pulse is off, which ignored the theme. */
-  background: var(--marinara-chat-chrome-accent);
-  mask:
-    linear-gradient(#000 0 0) content-box exclude,
-    linear-gradient(#000 0 0);
-}
-.mari-float-zone-preview[data-shown="true"] {
-  opacity: 1;
+  left: var(--mari-snap-zone-left, 0);
+  top: var(--mari-snap-zone-top, 0);
+  width: var(--mari-snap-zone-width, 0);
+  height: var(--mari-snap-zone-height, 0);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-mari-float][data-float-settling] > :is(.mari-float-panel, .mari-float-frame),
-  .mari-float-zone-preview,
-  .mari-float-zone-preview[data-shown="true"] {
+  [data-mari-float][data-snap-float-moving] > .mari-float-panel,
+  [data-mari-float][data-float-settling] > :is(.mari-float-panel, .mari-float-frame) {
     transition: none;
   }
 }

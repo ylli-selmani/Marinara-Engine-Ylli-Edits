@@ -17,12 +17,14 @@ const { getDB, closeDB } = await import("../../../packages/server/src/db/connect
 const { generateRoutes } = await import("../../../packages/server/src/routes/generate.routes.js");
 const { chatsRoutes } = await import("../../../packages/server/src/routes/chats.routes.js");
 const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
-const { createConnectionsStorage } = await import("../../../packages/server/src/services/storage/connections.storage.js");
+const { createConnectionsStorage } =
+  await import("../../../packages/server/src/services/storage/connections.storage.js");
 const { createCharactersStorage } = await import("../../../packages/server/src/services/storage/characters.storage.js");
 const { createPromptsStorage } = await import("../../../packages/server/src/services/storage/prompts.storage.js");
 const { characterDataSchema, getRoleplayCommandActivity, getRoleplayWhispers } =
   await import("../../../packages/shared/dist/index.js");
-const { latestRoleplayUserInput } = await import("../../../packages/server/src/services/generation/roleplay-commands.js");
+const { latestRoleplayUserInput } =
+  await import("../../../packages/server/src/services/generation/roleplay-commands.js");
 const { dropPromptHistoryMessages } =
   await import("../../../packages/server/src/services/generation/prompt-message-scope.js");
 const prompts: string[] = [];
@@ -82,7 +84,7 @@ try {
   const [alice, bob, narrator] = participants;
   assert(alice && bob && narrator);
   selectorAnswer = [bob.id];
-  const persona = await characters.createPersona("Mari", "The player.");
+  const persona = await characters.createPersona({ persona: { name: "Mari", description: "The player." } });
   assert(persona);
   const presets = createPromptsStorage(db);
   const preset = await presets.create({
@@ -179,6 +181,10 @@ try {
         );
     }
   }
+  assert(
+    (await preview(alice.id, { impersonate: true })).includes("USER_WHISPER_SECRET"),
+    "the user's persona, as sender, receives its own whisper while impersonating",
+  );
   await generate("Recipient response.", bob.id, {
     userMessage:
       'Public action. [whisper: character="Bob" text="GENERATE_SECRET"] [notes: content="REVISED_USER_PLAN_SECRET"]',
@@ -214,7 +220,6 @@ try {
   assert.equal(sneak.statusCode, 200, sneak.body);
   const unseen = [
     await preview(alice.id),
-    await preview(alice.id, { impersonate: true }),
     (await generate("Alice looks around.", alice.id), prompts.at(-1)!),
     await preview(alice.id),
   ];
@@ -225,6 +230,10 @@ try {
   }
   for (const id of [bob.id, narrator.id])
     assert((await preview(id)).includes("SNEAK_SECRET"), "recipient and narrator");
+  assert(
+    (await preview(alice.id, { impersonate: true })).includes("SNEAK_SECRET"),
+    "the user's persona, as sender, keeps it while impersonating",
+  );
   // A note the user shares on it with someone still reaches them.
   await chats.updateMessageExtra(sneak.json().id, { privateNote: "NOTE_FOR_ALICE", privateNoteRecipientId: alice.id });
   assert((await preview(alice.id)).includes("NOTE_FOR_ALICE"), "a shared note keeps its message");

@@ -36,6 +36,7 @@ import { NeedsModelChip, agentModelNeed } from "../connections/NeedsModelChip";
 import { useUIStore, type ResourcePanelSort } from "../../stores/ui.store";
 import {
   useAgentConfigs,
+  useAgentModelSummaries,
   useCreateAgent,
   useDeleteAgent,
   useAgentImportPolicy,
@@ -77,10 +78,12 @@ import {
   RULESET_PACKAGE_FILE_MAX_BYTES,
   type CustomAgentCapability,
   type AgentCategory,
+  type AgentModelSummary,
   type RulesetDefinition,
 } from "@marinara-engine/shared";
 import { confirmNonEmptyFolderDelete, showChoiceDialog, showConfirmDialog } from "../../lib/app-dialogs";
 import { cn } from "../../lib/utils";
+import { usePanelListColumns } from "../layout/panel-layout";
 import { notifyDecisionImport } from "../../lib/decision-import-notice";
 import { rulesetRepositoryLabel } from "../../lib/ruleset-source";
 import { sortBasicPanelItems, sortPanelFolders } from "../../lib/panel-sort";
@@ -114,6 +117,7 @@ import { handleFolderRenameKeyDown, useFolderRenameGesture } from "../../hooks/u
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { LibraryToolbar } from "../ui/LibraryToolbar";
 import { AgentArtwork } from "../agents/AgentArtwork";
+import { AgentModelMeta } from "../agents/AgentModelMeta";
 import { AgentModeFilter, type AgentModeFilterValue } from "../agents/AgentModeFilter";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import type { TilePack } from "@marinara-engine/shared";
@@ -155,6 +159,8 @@ import { useChatStore } from "../../stores/chat.store";
 import { requestChatSettingsSectionOpen } from "../../lib/chat-floating-ui-events";
 import { confirmEditorLeave } from "../../lib/editor-leave";
 import { useUpdateChatMetadata } from "../../hooks/use-chats";
+import { useConnections } from "../../hooks/use-connections";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
 import { parseChatMetadata } from "../../lib/chat-display";
 import { Checkbox } from "../ui/Checkbox";
 import { Select } from "../ui/Select";
@@ -279,6 +285,8 @@ function getAgentLibraryDisplayName(agent: AgentConfigRow) {
 }
 
 export function AgentsPanel() {
+  // A wide floating window lays the agent cards out in columns, like the other panels' lists (#10065).
+  const listColumns = usePanelListColumns();
   const manualOrder = useLibraryOrder("agent");
   const folderDrag = useLibraryFolderDrag("agent");
   const { t: localizeUi } = useUiTranslation();
@@ -301,8 +309,15 @@ export function AgentsPanel() {
   const updateAgentFolder = useUpdateLibraryFolder("agents");
   const deleteAgentFolder = useDeleteLibraryFolder("agents");
   const moveAgentItem = useMoveLibraryItem("agents");
-  const openAgentDetail = useUIStore((s) => s.openAgentDetail);
-  const openAgentCatalog = useUIStore((s) => s.openAgentCatalog);
+  // Opened from a floating Agents window, the window steps into the sidebar while the editor or catalog is open (#10141).
+  const openAgentDetail = useAsideOpener(
+    "agents",
+    useUIStore((s) => s.openAgentDetail),
+  );
+  const openAgentCatalog = useAsideOpener(
+    "agents",
+    useUIStore((s) => s.openAgentCatalog),
+  );
   const sort = useUIStore((s) => s.agentPanelSort);
   const setSort = useUIStore((s) => s.setAgentPanelSort);
   const [agentSearch, setAgentSearch] = useState("");
@@ -418,6 +433,16 @@ export function AgentsPanel() {
       .length;
   }, [capabilityCatalog, installedPackages]);
   const activeChat = useChatStore((state) => state.activeChat);
+  const { dataUpdatedAt: connectionsUpdatedAt } = useConnections();
+  const { data: modelSummaries } = useAgentModelSummaries(
+    activeChat?.id ?? null,
+    connectionsUpdatedAt,
+    activeChat?.updatedAt,
+  );
+  const modelSummaryById = useMemo(
+    () => new Map((modelSummaries ?? []).map((summary) => [summary.agentId, summary] as const)),
+    [modelSummaries],
+  );
   const updateChatMetadata = useUpdateChatMetadata();
   const activeChatAgentIds = useMemo(() => {
     const metadata = activeChat ? parseChatMetadata(activeChat.metadata) : {};
@@ -1275,6 +1300,7 @@ export function AgentsPanel() {
       const custom = !builtInMeta;
       return renderAgentCard({
         needs: agentModelNeed(agent.type, agent.settings),
+        modelSummary: modelSummaryById.get(custom ? agent.id : agent.type),
         localizeUi,
         id: agent.id,
         type: agent.type,
@@ -1349,6 +1375,7 @@ export function AgentsPanel() {
       getDraggedAgentTypes,
       handlePickAgentImage,
       handleDuplicateAgent,
+      modelSummaryById,
       nativeAgentDragEnabled,
       openAgentDetail,
       startAgentTouchDrag,
@@ -1422,7 +1449,6 @@ export function AgentsPanel() {
         multiple
         className="hidden"
         onChange={handleImportAgentFolder}
-        // @ts-expect-error — webkitdirectory is a non-standard but widely-supported attribute
         webkitdirectory=""
       />
       <input
@@ -1732,67 +1758,71 @@ export function AgentsPanel() {
               {section.hint && (
                 <p className="mari-chrome-text-muted truncate px-1 pb-1 text-[0.625rem]">{section.hint}</p>
               )}
-              {visibleAgents.map((agent) => {
-                const sourceAgent = createBuiltInAgentConfigRow(agent, configByType.get(agent.id));
-                return renderAgentCard({
-                  needs: agentModelNeed(agent.id, sourceAgent.settings),
-                  localizeUi,
-                  id: agent.id,
-                  type: agent.id,
-                  name: agent.name,
-                  description: catalogTaglineByAgentId.get(agent.id) ?? agent.description,
-                  inChat: activeChat ? isInActiveChat({ id: agent.id, type: agent.id }) : undefined,
-                  onRemoveFromChat: () => void removeFromActiveChat({ id: agent.id, type: agent.id, name: agent.name }),
-                  imagePath: sourceAgent.imagePath || catalogArtworkByAgentId.get(agent.id) || null,
-                  storeLogo: !sourceAgent.imagePath,
-                  custom: false,
-                  openAgentDetail,
-                  onImagePick: () => handlePickAgentImage(agent.id),
-                  selectionMode,
-                  selected: selectedAgentIds.has(agent.id),
-                  onToggleSelected: () => toggleAgentSelection(agent.id),
-                  isDragging: draggedAgentId === agent.id,
-                  onDragStart: (event) => {
-                    const ids = getDraggedAgentIds(agent.id);
-                    const agentTypes = getDraggedAgentTypes(agent.id);
-                    setDraggedAgentId(agent.id);
-                    event.dataTransfer.effectAllowed = "copyMove";
-                    event.dataTransfer.setData("application/x-marinara-agent-ids", JSON.stringify(ids));
-                    event.dataTransfer.setData("text/plain", agent.id);
-                    writeChatResourceDragPayload(event.dataTransfer, {
-                      version: 1,
-                      kind: "agent",
-                      ids: agentTypes,
-                      label:
-                        ids.length === 1
-                          ? agent.name
-                          : localizeUi("ui.chat.chatresourcedropoverlay.agentCount", { count: ids.length }),
-                    });
-                  },
-                  onDragEnd: () => {
-                    setDraggedAgentId(null);
-                    clearActiveChatResourceDrag();
-                  },
-                  onTouchStart: (event) =>
-                    startAgentTouchDrag(event, agent.id, {
-                      sourceElement: event.currentTarget.closest<HTMLElement>('[data-touch-drag-card="agent"]'),
-                      chatResourcePayload: {
+              <div className={listColumns ? AGENT_CARD_GRID_CLASS : "contents"}>
+                {visibleAgents.map((agent) => {
+                  const sourceAgent = createBuiltInAgentConfigRow(agent, configByType.get(agent.id));
+                  return renderAgentCard({
+                    needs: agentModelNeed(agent.id, sourceAgent.settings),
+                    modelSummary: modelSummaryById.get(agent.id),
+                    localizeUi,
+                    id: agent.id,
+                    type: agent.id,
+                    name: agent.name,
+                    description: catalogTaglineByAgentId.get(agent.id) ?? agent.description,
+                    inChat: activeChat ? isInActiveChat({ id: agent.id, type: agent.id }) : undefined,
+                    onRemoveFromChat: () =>
+                      void removeFromActiveChat({ id: agent.id, type: agent.id, name: agent.name }),
+                    imagePath: sourceAgent.imagePath || catalogArtworkByAgentId.get(agent.id) || null,
+                    storeLogo: !sourceAgent.imagePath,
+                    custom: false,
+                    openAgentDetail,
+                    onImagePick: () => handlePickAgentImage(agent.id),
+                    selectionMode,
+                    selected: selectedAgentIds.has(agent.id),
+                    onToggleSelected: () => toggleAgentSelection(agent.id),
+                    isDragging: draggedAgentId === agent.id,
+                    onDragStart: (event) => {
+                      const ids = getDraggedAgentIds(agent.id);
+                      const agentTypes = getDraggedAgentTypes(agent.id);
+                      setDraggedAgentId(agent.id);
+                      event.dataTransfer.effectAllowed = "copyMove";
+                      event.dataTransfer.setData("application/x-marinara-agent-ids", JSON.stringify(ids));
+                      event.dataTransfer.setData("text/plain", agent.id);
+                      writeChatResourceDragPayload(event.dataTransfer, {
                         version: 1,
                         kind: "agent",
-                        ids: getDraggedAgentTypes(agent.id),
+                        ids: agentTypes,
                         label:
-                          getDraggedAgentIds(agent.id).length === 1
+                          ids.length === 1
                             ? agent.name
-                            : localizeUi("ui.chat.chatresourcedropoverlay.agentCount", {
-                                count: getDraggedAgentIds(agent.id).length,
-                              }),
-                      },
-                    }),
-                  nativeDragEnabled: nativeAgentDragEnabled,
-                  touchSafeDragMode: touchSafeAgentDragMode,
-                  suppressClickRef: suppressAgentClickRef,
-                });
-              })}
+                            : localizeUi("ui.chat.chatresourcedropoverlay.agentCount", { count: ids.length }),
+                      });
+                    },
+                    onDragEnd: () => {
+                      setDraggedAgentId(null);
+                      clearActiveChatResourceDrag();
+                    },
+                    onTouchStart: (event) =>
+                      startAgentTouchDrag(event, agent.id, {
+                        sourceElement: event.currentTarget.closest<HTMLElement>('[data-touch-drag-card="agent"]'),
+                        chatResourcePayload: {
+                          version: 1,
+                          kind: "agent",
+                          ids: getDraggedAgentTypes(agent.id),
+                          label:
+                            getDraggedAgentIds(agent.id).length === 1
+                              ? agent.name
+                              : localizeUi("ui.chat.chatresourcedropoverlay.agentCount", {
+                                  count: getDraggedAgentIds(agent.id).length,
+                                }),
+                        },
+                      }),
+                    nativeDragEnabled: nativeAgentDragEnabled,
+                    touchSafeDragMode: touchSafeAgentDragMode,
+                    suppressClickRef: suppressAgentClickRef,
+                  });
+                })}
+              </div>
             </PanelSection>
           );
         })}
@@ -1807,6 +1837,7 @@ export function AgentsPanel() {
             <PanelVirtualList
               listKey="agents:custom"
               count={visibleCustomAgents.length}
+              columns={listColumns}
               getItemKey={(index) => visibleCustomAgents[index]!.id}
               estimateSize={96}
               gap={4}
@@ -1818,6 +1849,7 @@ export function AgentsPanel() {
                 const agent = visibleCustomAgents[index]!;
                 return renderAgentCard({
                   needs: agentModelNeed(agent.type, agent.settings),
+                  modelSummary: modelSummaryById.get(agent.id),
                   localizeUi,
                   id: agent.id,
                   type: agent.type,
@@ -2138,6 +2170,7 @@ function renderAgentCard({
   touchSafeDragMode = false,
   suppressClickRef,
   needs,
+  modelSummary,
   inChat,
   onRemoveFromChat,
 }: {
@@ -2166,6 +2199,8 @@ function renderAgentCard({
   suppressClickRef?: { current: boolean };
   /** A model the agent cannot run without; the card shows the chip while none is set. */
   needs?: ReturnType<typeof agentModelNeed>;
+  /** The agent's model, fallback and budgets, as its runs resolve them. */
+  modelSummary?: AgentModelSummary;
   /** Set only while a chat is open: whether this agent is on in it. */
   inChat?: boolean;
   onRemoveFromChat?: () => void;
@@ -2289,6 +2324,7 @@ function renderAgentCard({
         <div className="mt-0.5 text-[0.625rem] text-[var(--muted-foreground)] truncate">
           {description || localizeUi("ui.panels.agentcard.noDescription")}
         </div>
+        <AgentModelMeta summary={modelSummary} className="mt-1" />
         {needs && !selectionMode && <NeedsModelChip kind={needs.kind} own={needs.own} className="mt-1" />}
       </button>
       {!selectionMode && inChat && chatSettingsChatId && (
@@ -2380,6 +2416,12 @@ function renderAgentCard({
 }
 
 // ── Collapsible section ──
+/**
+ * The built-in agents' cards in a wide floating window: as many columns as fit cards of about the sidebar's width,
+ * matching the virtual lists' two and three columns (usePanelListColumns).
+ */
+const AGENT_CARD_GRID_CLASS = "grid gap-1 grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))]";
+
 function PanelSection({
   title,
   icon,
