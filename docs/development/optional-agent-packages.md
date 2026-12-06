@@ -116,10 +116,10 @@ this page. Package builds declare matching structural types instead of importing
 | `components.showConfirmDialog`                                                                      | From capability API 1.830, the Engine's confirm dialog, the same function as `services.dialogs.showConfirmDialog`.                                                                                                                                                                                                                                                                                                                                                                 |
 | `components.Select`                                                                                 | From capability API 1.831, the Engine's dropdown: pass `value` (a string or `null`), `options` (`{ value, label, description?, icon?, group?, disabledReason? }`), `onChange(next)` and a `label`; optional `placeholder`, `disabled`, `id`, `title`, `aria-describedby`, `className`, `searchable` and `buttonRef`. It opens a popover on desktop and a sheet on phones, with search from eight options. Use it instead of a native `<select>`.                                   |
 | `components.Popover`                                                                                | From capability API 1.836, the Engine's anchored layer: pass `open`, `onClose`, `anchorRef` and the content; optional `side` (`top` / `bottom`), `align` (`start` / `center` / `end`), `gap`, `matchAnchorWidth`, `role`, `className` and `dismiss` (for example `{ outsideClick: false }`). It flips when there is no room, stays inside the window, and closes on Escape, an outside press and back, topmost layer first, so a popover inside a dialog closes before the dialog. |
-| `components.CharacterSelect`                                                                        | From capability API 1.838, the Engine's shared character and persona picker (`kind`: `"character"` or `"persona"`, `multiple`, `variant`, `value`, `onChange`, `exclude`, `allowNone`). Opens a searchable popover on desktop and bottom sheet on phones with avatars and chips.                                                                                                                                                                                                   |
-| `components.LorebookPickerField`, `components.LorebookListField`, `components.LorebookPickerWindow` | From capability API 1.838, the Engine's shared single- and multi-lorebook searchable pickers (with folder `"Add all"` and saved lorebook sets support).                                                                                                                                                                                                                                                                                                                            |
-| `components.PickerField`, `components.PickerListField`, `components.PickerListWindow`               | From capability API 1.838, the generic searchable pickers underneath `LorebookPickerField` / `LorebookListField` for any foldered or custom list of items.                                                                                                                                                                                                                                                                                                                         |
-| `components.FloatingWindow`                                                                         | From capability API 1.838, the Engine's shared floating window (`id`, `title`, `closeLabel`, `getDefaultLayout`, `children`), with move, resize, pin, lock, minimize bubble, and pop-out support.                                                                                                                                                                                                                                                                                  |
+| `components.CharacterSelect`                                                                        | From capability API 1.848, the Engine's shared character and persona picker (`kind`: `"character"` or `"persona"`, `multiple`, `variant`, `value`, `onChange`, `exclude`, `allowNone`). Opens a searchable popover on desktop and bottom sheet on phones with avatars and chips.                                                                                                                                                                                                   |
+| `components.LorebookPickerField`, `components.LorebookListField`, `components.LorebookPickerWindow` | From capability API 1.848, the Engine's shared single- and multi-lorebook searchable pickers (with folder `"Add all"` and saved lorebook sets support).                                                                                                                                                                                                                                                                                                                            |
+| `components.PickerField`, `components.PickerListField`, `components.PickerListWindow`               | From capability API 1.848, the generic searchable pickers underneath `LorebookPickerField` / `LorebookListField` for any foldered or custom list of items.                                                                                                                                                                                                                                                                                                                         |
+| `components.FloatingWindow`                                                                         | From capability API 1.848, the Engine's shared floating window (`id`, `title`, `closeLabel`, `getDefaultLayout`, `children`), with move, resize, pin, lock, minimize bubble, and pop-out support.                                                                                                                                                                                                                                                                                  |
 | `data.emojiCatalog`                                                                                 | The `lib/emoji-catalog.generated.ts` module.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `api`                                                                                               | The `lib/api-client.ts` module (`api`, `ApiError`, `getApiErrorMessage`, ...).                                                                                                                                                                                                                                                                                                                                                                                                     |
 
@@ -352,9 +352,9 @@ the contributor which agent-data sections the preset already placed, so it can a
 duplicating its context. The host retains each contribution's package identity in
 `packageBlocks` to place package-owned text at the corresponding agent section. A
 contributor returning audience-specific text should respect the supplied target character IDs.
-From capability API 1.839, `api.registerPromptContext(contributor, { timeoutMs })` may ask for a longer deadline
-than the default 2 s, up to 5 s (see [Capability API 1.839](#capability-api-1839-lorebook-management-for-packages)).
-From 1.839 the request also carries `regenerateMessageId` on a regenerate or swipe: the message being replaced. The
+From capability API 1.849, `api.registerPromptContext(contributor, { timeoutMs })` may ask for a longer deadline
+than the default 2 s, up to 5 s (see [Capability API 1.849](#capability-api-1849-lorebook-management-for-packages)).
+From 1.849 the request also carries `regenerateMessageId` on a regenerate or swipe: the message being replaced. The
 Engine's own lorebook scan leaves it and everything after it out, so a contributor that reads the chat should too.
 It also carries `currentLocation` (`locationId`, breadcrumb `path`, linked `lorebookEntryIds`) when World Maps is
 added to the chat and its map belongs to the chat's mode. A package that claims lorebooks should inject those
@@ -1836,35 +1836,18 @@ declare capability API 1.376 or newer; older packages can keep their existing la
 
 ### Capability API 1.814: cache the stable part of a package prompt
 
-A package that writes with `api.runtime.languageModels` can mark where the part of its prompt that is
-the same on every call ends: set `cacheBreakpoint: true` on a message passed to `chatComplete`. The
-prompt up to and including that message is cached, so later calls that start with the same text pay
-less for it. Put the instructions, character sheets and story so far first, keep them byte for byte
-the same from call to call, and put what changes after the marked message.
+A package that writes with `api.runtime.languageModels` can mark where the part of its prompt that is the same on every call ends: set `cacheBreakpoint: true` on a message passed to `chatComplete`. The prompt up to and including that message is cached, so later calls that start with the same text pay less for it. Put the instructions, character sheets and story so far first, keep them byte for byte the same from call to call, and put what changes after the marked message.
 
-- Anthropic: the Engine puts a cache breakpoint on each marked message, system messages included, even
-  when the connection's prompt caching is off, and adds none of its own. The cache lasts 5 minutes, or
-  1 hour when the connection asks for the longer cache time. A cache write costs more than the input
-  price, once, and a read costs a fraction of it; the exact rates depend on the model, so see
-  Anthropic's model pricing. Anthropic takes at most four breakpoints:
-  with more marked messages, the last four count. A marked message with no text marks the message
-  before it instead. A prefix shorter than the model's minimum is not cached and costs as usual.
+The call follows its connection's **Enable prompt caching** like any other call on that connection (1.840). With it off, the Engine asks for no caching and ignores the marker, though providers that cache on their own, Claude (Subscription) included, still do. With it on:
+
+- Anthropic: the Engine puts a cache breakpoint on each marked message, system messages included, and adds none of its own. A call with no marked message is cached where the connection caches: the last system message and the message at **Cache depth**. The cache lasts 5 minutes, or 1 hour (see 1.815). A cache write costs more than the input price, once, and a read costs a fraction of it; the exact rates depend on the model, so see Anthropic's model pricing. Anthropic takes at most four breakpoints: with more marked messages, the last four count. A marked message with no text marks the message before it instead. A prefix shorter than the model's minimum is not cached and costs as usual.
 - OpenAI, Gemini, xAI and DeepSeek cache identical prefixes on their own: the marker changes nothing.
-- OpenRouter and custom OpenAI-compatible endpoints do not take the marker yet: the call goes out as
-  without it, so a Claude model reached that way is not cached.
-- Claude (Subscription): the Agent SDK caches on its own and the marker is not sent; the connection's
-  cache time applies.
+- OpenRouter does not take the marker: the call is cached where the connection caches. Custom OpenAI-compatible endpoints ignore it.
+- Claude (Subscription): the Agent SDK caches on its own and the marker is not sent.
 
-`usage` reports `cachedPromptTokens` (read from the cache) and `cacheWritePromptTokens` (written to it)
-when the provider reports them. `promptTokens` stays counted the provider's way. On Anthropic and Claude
-(Subscription) it is only the input neither read from nor written to the cache, so the whole prompt is
-`promptTokens + cachedPromptTokens + cacheWritePromptTokens`, and `promptTokens` drops to the uncached
-tail once a package marks a prefix. OpenAI-compatible routes (OpenRouter included) and Gemini already
-count the cached tokens in `promptTokens`, so adding them again counts them twice. A call without a
-marked message is unchanged.
+`usage` reports `cachedPromptTokens` (read from the cache) and `cacheWritePromptTokens` (written to it) when the provider reports them. `promptTokens` stays counted the provider's way. On Anthropic and Claude (Subscription) it is only the input neither read from nor written to the cache, so the whole prompt is `promptTokens + cachedPromptTokens + cacheWritePromptTokens`, and `promptTokens` drops to the uncached tail once a call is cached. OpenAI-compatible routes (OpenRouter included) and Gemini already count the cached tokens in `promptTokens`, so adding them again counts them twice.
 
-Older Engines ignore the field, so a package can always set it. Declare 1.814 when the package relies
-on the caching or on the cache usage.
+Older Engines ignore the field, so a package can always set it. Declare 1.814 when the package relies on the caching or on the cache usage.
 
 ```ts
 const model = await api.runtime.languageModels.resolveForRequest({ connectionId });
@@ -1877,19 +1860,15 @@ const result = await model.chatComplete([
 const cacheRead = result.usage?.cachedPromptTokens ?? 0;
 ```
 
-### Capability API 1.815: choose how long a marked prompt stays cached
+### Capability API 1.815: choose how long a package prompt stays cached
 
-`chatComplete` takes `cacheTtl: "5m" | "1h"`: how long the prompt up to the call's `cacheBreakpoint`
-messages (1.814) stays cached on Anthropic. Left out, the connection's own cache time applies, as before. Ask
-for `"1h"` when the same prefix comes back more than five minutes apart, for example a story's context that
-each scene reuses while the player reads. A 1-hour cache write costs more than a 5-minute one, so it pays only
-when the prefix is read again in that hour. A call with no marked message ignores the option, and so do
-providers that cache on their own (OpenAI, Gemini, xAI, DeepSeek) and Claude (Subscription), where the
-connection's cache time applies.
+`chatComplete` takes `cacheTtl: "5m" | "1h"`: how long the call's prompt stays cached on Anthropic and on Claude through OpenRouter. When the connection's **Extended token caching (1 hour)** is on, the cache lasts an hour whatever the call asks (1.840). When it is off, `"1h"` asks for an hour, and `"5m"` or leaving it out gives 5 minutes. Ask for `"1h"` when the same prefix comes back more than five minutes apart, for example a story's context that each scene reuses while the player reads. A 1-hour cache write costs more than a 5-minute one, so it pays only when the prefix is read again in that hour.
+
+On a connection with **Enable prompt caching** off the option changes nothing, since nothing is cached. Providers that cache on their own (OpenAI, Gemini, xAI, DeepSeek) ignore it. Claude (Subscription) caches either way: `"1h"` or the connection's 1-hour cache asks the Agent SDK for an hour, `"5m"` asks for 5 minutes, and with no `cacheTtl` Claude's default for the account applies, as in its chats.
 
 Older Engines ignore the option, so a package can always pass it. Declare 1.815 when the package relies on it.
 
-### Capability API 1.839: lorebook management for packages
+### Capability API 1.849: lorebook management for packages
 
 For packages that manage lorebooks themselves, such as the Lorebook Manager: its graph, its retrieval and its
 post-turn updater.
@@ -1936,13 +1915,163 @@ exports `parseEntityRef`, `formatEntityRef`, `toRelationshipKey` (store entries 
 `remapEntryRelationships`. Duplicating a lorebook now remaps links between its own entries and keeps every other
 link, where it used to drop card, persona and cross-book links.
 
-### Capability API 1.838: host pickers, floating window, and editor deep-links
+### Capability API 1.848: host pickers, floating window, and editor deep-links
 
 `__MARINARA_HOST__.components` adds the shared searchable pickers (`CharacterSelect`, `LorebookPickerField`,
 `LorebookListField`, `LorebookPickerWindow`, `PickerField`, `PickerListField`, `PickerListWindow`) and
 `FloatingWindow`. Packages rendered in an agent detail view also receive `onOpenCharacter(characterId)` and
 `onOpenPersona(personaId)` alongside `onOpenLorebook(lorebookId, entryId?)`, where passing `entryId` jumps straight
 to and expands that lorebook entry. No permission required.
+
+### Capability API 1.847: switched-off lorebook folders
+
+Each record from `runtime.resources.listLorebooks()` carries `disabledFolderIds`: the ids of the folders that are
+switched off, and of every folder inside one. Play skips an entry whose `folderId` is in the list, whatever the
+entry's own `enabled` says, so a package that builds prompts from lorebook entries should skip it too. Older Engines
+leave the field out: treat a missing list as no folder switched off, or declare 1.847.
+
+```ts
+const books = await api.runtime.resources.listLorebooks(ids);
+for (const book of books) {
+  const off = new Set(book.disabledFolderIds ?? []);
+  const entries = book.entries.filter((entry) => !off.has((entry as { folderId?: string | null }).folderId ?? ""));
+}
+```
+
+### Capability API 1.846: open package guides from an agent page
+
+Every installed package detail view (`view="detail"`) receives `onOpenDocs?: (guideId?: string) => void`
+in `capabilityProps`. Call `onOpenDocs()` to open the package's documentation modal on its overview,
+or pass a registered topic ID (such as `onOpenDocs("setup")`) to open that topic directly. Missing or
+invalid slugs fall back to `"overview"`. Older Engines leave `onOpenDocs` undefined, so check
+`props.onOpenDocs?.(...)` before calling it or declare `1.846`.
+
+Packages using `"header": "engine"` also show the Engine's **Read how this agent works** book button in
+the header next to **Manage package** automatically.
+
+### Capability API 1.845: Forms and the default outfit, Form keywords
+
+- A worn Form whose prose replaces Appearance takes the card's default outfit off. `wardrobe.active(ownerId, { chatId })`
+  then returns `outfit: null` with no `outfitIsDefault`, unless the chat picked an outfit to wear over the Form. A
+  Form without prose leaves the default on. A pick of the default outfit where it would be worn anyway reports
+  `outfitIsDefault: true`.
+- Forms take keyword tags too: `wardrobe.list` gives Forms their `triggerTags`, and `wardrobe.setTags` keeps them.
+  Older Engines drop keywords on Forms.
+
+### Capability API 1.844: the chat's player
+
+A chat's player can be a card from Personas or a card played from Characters, and a card can move between the two
+libraries without leaving its chats. `getChat` and `listChats` now give each chat `player`: the card's `id` and the
+`library` it lives in now, or `null` when the chat has no player or its card no longer exists.
+
+`personaId` stays the stored Personas field. It is empty when the user plays a card from Characters, and it still
+holds a persona's id after that card moves to Characters, so read `player` to know who the user plays. Older Engines
+leave `player` out; fall back to `personaId` there.
+
+```ts
+const chat = await api.runtime.persistence.getChat(chatId);
+const playerId = chat?.player !== undefined ? (chat.player?.id ?? null) : (chat?.personaId ?? null);
+```
+
+### Capability API 1.843: keyword tags
+
+An outfit's tags can work as keywords (a Form's too, since 1.845). When one of the last two messages names a keyword (whole word, ignoring case), `<current_wardrobe>` reminds the narrator that the owner has that outfit or Form, at most three per person and turn. The tags themselves are never sent to the model.
+
+- `wardrobe.list(ownerId)` gives each item `triggerTags`: the tags that are keywords, a subset of `tags`, empty when none (and on forms before 1.845). Older Engines leave the field out.
+- `wardrobe.setTags(ownerId, itemId, tags, { triggerTags })` sets which tags are keywords. Entries that aren't in `tags` are dropped. Forms take them since 1.845. Without `triggerTags`, the stored keywords stay wherever their tag is still there, so removing a tag removes its keyword. The call still resolves the tags as stored; read `list` for the keywords. Older Engines ignore the options.
+
+```ts
+const { wardrobe } = context.api.runtime;
+// Make "party" bring up the club outfit when the chat mentions it.
+await wardrobe?.setTags(villagerId, "club", ["party", "night"], { triggerTags: ["party"] });
+```
+
+### Capability API 1.842: the default outfit
+
+A card can mark one outfit as its default: what a chat wears while it picks no outfit. It works like a picked outfit in the prompt and for images and sprites, but adds no post-history reminder.
+
+- `wardrobe.list(ownerId)` marks that item with `default: true`. Other items, and older Engines, leave the field out.
+- `wardrobe.active(ownerId, { chatId })` returns the default as `outfit` when the chat picked none, with `outfitIsDefault: true`. When the chat took the outfit off, default included, `outfit` is `null` and `outfitOff: true`.
+- `wardrobe.setActive(ownerId, { chatId, outfitId: null })` clears the pick, which puts the default back on. `setActive(ownerId, { chatId, outfitOff: true })` takes the outfit off, default included. Passing both `outfitOff` and an `outfitId` throws. Older Engines ignore `outfitOff`, so check `capabilityApi` first when it matters.
+
+```ts
+const { wardrobe } = context.api.runtime;
+const now = await wardrobe?.active(villagerId, { chatId });
+// Swimming: take everything off, even the usual clothes, until the scene puts something on.
+if (now?.outfit) await wardrobe?.setActive(villagerId, { chatId, outfitOff: true });
+```
+
+### Capability API 1.841: wardrobe tags
+
+Wardrobe items can carry tags, like `date`, `formal` or `sportswear`. Users add them in the card editor to label outfits, and they are never sent to a model, so a package can pick or sort outfits by tag without a model call.
+
+- `wardrobe.list(ownerId)` items have `tags`: an array of strings, empty when the item has none. Older Engines leave the field out.
+- `wardrobe.setTags(ownerId, itemId, tags)` replaces one item's tags and leaves the rest of the card alone. It resolves the tags as stored: trimmed, at most 40 characters each and 20 per item, with duplicates dropped ignoring case (the first spelling stays). `[]` clears them. It takes its turn with the editor's saves of that card and takes no card version. It needs `character-write`, and throws for an unknown owner or item. Older Engines leave it out, so check for it.
+
+Like every package write to a card, a tag change can be overwritten when the user saves an editor draft of that card opened before it; the editor sends its whole wardrobe. Use `setTags` rather than `resources.updateCharacterExtensions` for tags: that call replaces the whole `wardrobe` value, so any item the package didn't send back is lost.
+
+For example, an app agent dresses two villagers for a date with one of their `date` outfits, and a manager package tags an untagged wardrobe once:
+
+```ts
+const { wardrobe } = context.api.runtime;
+const items = (await wardrobe?.list(villagerId)) ?? [];
+// Tags keep the spelling the user typed, so compare without case.
+const dateOutfits = items.filter(
+  (item) => item.kind === "outfit" && item.tags?.some((tag) => tag.toLowerCase() === "date"),
+);
+const outfit = dateOutfits[Math.floor(Math.random() * dateOutfits.length)];
+if (outfit) save.villagers[villagerId].outfitId = outfit.id;
+
+// A manager with character-write: one model run suggests tags, then each item is written alone.
+for (const [itemId, tags] of Object.entries(suggestedTags)) {
+  await wardrobe?.setTags?.(villagerId, itemId, tags);
+}
+```
+
+### Capability API 1.840: package calls follow the connection's prompt caching
+
+A `chatComplete` call through `api.runtime.languageModels` follows its connection's **Enable prompt caching**, **Cache depth** and **Extended token caching (1 hour)** like any other call on that connection. Sections 1.814 and 1.815 say what each setting does to a package call.
+
+Before 1.840, Anthropic cached a marked call even with the connection's caching off but never an unmarked one, OpenRouter got no `cache_control` on a package call, Claude (Subscription) took the connection's 1-hour cache only on marked calls and never `"5m"`, and `cacheTtl` won over the connection's 1-hour cache. A package needs no change. Declare 1.840 only when it relies on this behavior.
+
+### Capability API 1.839: wardrobe
+
+`api.runtime.wardrobe` reads a character's or persona's authored wardrobe. A missing `wardrobe` means an older Engine. An app agent can keep clothing choices in its own save without changing a chat's picks.
+
+- `list(ownerId)` returns `{ id, name, kind, description, spriteFolder, pictures }` items. `kind` is `"outfit"` or `"form"`, `description` is the item's prose, and `spriteFolder` is the linked folder's name or null when unlinked or deleted. Pictures carry an `index` and an optional `label` from the saved caption, never a storage path. Unknown owners return an empty list.
+- `readPicture(ownerId, itemId, index)` returns `{ base64, mimeType }`, or null when the picture is gone. These reads need no permission.
+- `active(ownerId, { chatId })` reads the chat's `{ outfit, form }` with `chat-read`. Missing chats and stale item ids return null slots.
+- `setActive(ownerId, { chatId, outfitId?, formId? })` changes the chat's picks with `chat-write`. Omitted slots stay as they are; null clears a slot. Each id must name an existing item of the matching kind. The narrator, Illustrator and sprites follow the new pick from the next reply on. An open chat shows it once it reloads the chat, which it does after every reply, so a change made during a turn (a tracker agent) appears with that reply; a change made while the chat sits idle appears on the next one.
+
+`sprites.resolve` also takes `wardrobeItem`, the item's id. Its live folder takes precedence over `outfit`; an unknown item or deleted folder leaves the usual outfit matching in place. It uses the same folder rule as chat: Outfits allow stand-ins for missing expressions, while a Form stays within its folder for a sprite family that the folder contains. The client `/api/sprites/:ownerId/match` route accepts the same parameter.
+
+For example, an app agent dresses a villager in "Rain gear" in its own save and shows that outfit's happy sprite. If no saved sprite matches, it reads the wardrobe pictures as references for image generation:
+
+```ts
+const { wardrobe, sprites } = context.api.runtime;
+const item = (await wardrobe?.list(villagerId))?.find((entry) => entry.name === "Rain gear");
+if (item) {
+  save.villagers[villagerId].outfitId = item.id;
+  const picture = await sprites?.resolve(villagerId, {
+    kind: "expression", expression: "happy", wardrobeItem: item.id,
+  });
+  if (picture?.source === "selected" || picture?.source === "library") return picture.sprite.url;
+  const references = (await Promise.all(item.pictures.map(({ index }) =>
+    wardrobe!.readPicture(villagerId, item.id, index),
+  ))).filter((image) => image !== null).map((image) => image.base64);
+  // Pass `referenceImages: references` when generating the missing happy picture.
+}
+```
+
+### Capability API 1.838: persona records carry the card
+
+`runtime.resources.listPersonas()` and `createPersona()` return a persona the way `listCharacters()` returns a character:
+
+- `data` is the persona's authored card (a CharacterData object). Name, description, personality, scenario, example dialogue and tags sit at its top level; backstory, appearance, About Me, colors, image appearance and the status bars (`personaStats`) sit in `data.extensions`.
+- `comment`, `avatarPath`, `isActive` (the stored text `"true"` / `"false"`), `createdAt` and `updatedAt` sit on the record.
+- `data.avatarPath` repeats the record's `avatarPath`, so a package that still reads the flat row keeps the real portrait path. It is a compatibility copy, not part of the card: read `avatarPath` from the record.
+
+Before 1.838, `data` was the flat persona row (`data.appearance`, `data.tags` as JSON text). Read both shapes, preferring the record fields and `data.extensions.<key>`, so one package version works on older and newer Engines. The writes (`createPersona`, `updatePersona`) take the same fields as before.
 
 ### Capability API 1.835: prepare voice clips ahead
 
@@ -2146,7 +2275,8 @@ const scenes = (await api.runtime.persistence.listChatSummaries?.(chatId))?.adva
 
 A package with `contributions.agentDetail` can set `"header": "engine"`. The Engine then draws the
 same header as on every other agent page: Back, the store banner and logo, the name, the Active
-toggle for the open chat and Manage package. The `detail` view gets two extra props:
+toggle for the open chat, the **Read how this agent works** book button (since 1.846) and Manage
+package. The `detail` view gets two extra props:
 `engineHeader: true` and `headerSlot`, an element in the header actions. Hide your own header when
 `engineHeader` is set, and render extra header buttons (for example "Add memories" or help) into
 `headerSlot`, with a React portal or `appendChild`. `headerSlot` is `null` on the first render, so
@@ -2543,7 +2673,11 @@ servers take a few libraries from the Engine instead of bundling them. Every new
 - `runtime.persistence.patchChatMetadata(chatId, patch, { touchUpdatedAt })` is the Engine's queued metadata patch,
   with one queue per chat shared with the Engine's own writers, the shared-room guard and write ordinals. Keys in the
   patch replace those keys and every other key stays. `patch` may be a function of the current metadata. Inside
-  `withChatLock` for the same chat it runs within that lock. Like `updateChatMetadata`, it refuses a new reference to
+  `withChatLock` for the same chat it runs within that lock: patches made there take turns, each reading the one
+  before, and the lock ends once all of them have finished. A patch that a running patch's function awaits (for
+  example `await wardrobe.setActive(...)`) lands before that function's own write, so return only the keys you
+  changed. A patch started there without `await` has no set order against that write: await it.
+  Like `updateChatMetadata`, it refuses a new reference to
   a Global Gallery image that no longer exists.
 - `runtime.persistence.appendMessages(chatId, messages)` adds messages, each with its first swipe, in one batch and
   returns them. `createChatNote` and `createChatInfluence` add a note or a one-time influence from a conversation to

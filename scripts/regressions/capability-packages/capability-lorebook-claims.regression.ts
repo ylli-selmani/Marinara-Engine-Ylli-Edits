@@ -1,5 +1,5 @@
 /**
- * Capability API 1.839: a package that injects some lorebooks itself claims them for a chat, and the Engine's scan
+ * Capability API 1.849: a package that injects some lorebooks itself claims them for a chat, and the Engine's scan
  * skips them however they are attached (global here), the World Maps `current_location` entries included. Claims
  * only apply when the caller passes the chat id, die with the package's registration, and a broken or async
  * resolver claims nothing.
@@ -158,7 +158,7 @@ try {
   assert.match(workingMessages[0]!.content, /Compendium picks\./);
   releaseWorking();
 
-  // 1.839: a contributor sees which message a swipe replaces, and where the chat is on its World Maps map.
+  // 1.849: a contributor sees which message a swipe replaces, and where the chat is on its World Maps map.
   const projection = {
     kind: "owner" as const,
     chatId: "chat-claims",

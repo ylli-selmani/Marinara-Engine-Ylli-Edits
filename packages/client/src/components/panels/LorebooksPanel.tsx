@@ -1,4 +1,5 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
 import { useLibraryOrder } from "../../hooks/use-library-order";
 // ──────────────────────────────────────────────
 // Panel: Lorebooks (overhauled)
@@ -33,7 +34,7 @@ import {
 import { useUIStore, type LorebookPanelCategory, type LorebookPanelSort } from "../../stores/ui.store";
 import { sortFoldersByTokens, sortItemsByTokens, sortPanelFolders } from "../../lib/panel-sort";
 import { formatEstimatedTokens } from "../../lib/character-token-count";
-import { isTokenSort, remapEntryRelationships } from "@marinara-engine/shared";
+import { chatPlayerCardId, isTokenSort, lorebookLinkedToCards, remapEntryRelationships } from "@marinara-engine/shared";
 import { useChatStore } from "../../stores/chat.store";
 import {
   fetchAllLorebookPages,
@@ -71,6 +72,7 @@ import { LorebookSetsSection } from "./library/LorebookSetsSection";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { PanelLoadMoreBar } from "./PanelLoadMoreBar";
 import { PanelVirtualList } from "./PanelVirtualList";
+import { usePanelListColumns } from "../layout/panel-layout";
 import { PanelListSkeleton } from "../ui/PanelStates";
 import { clearActiveChatResourceDrag, writeChatResourceDragPayload } from "../../lib/chat-resource-drag";
 import { ChatResourceActionButton } from "../chat/ChatResourceActionButton";
@@ -114,6 +116,8 @@ function usePanelMobileOverlay() {
 }
 
 export function LorebooksPanel() {
+  // #10024: a wide floating window lays the rows out in columns.
+  const listColumns = usePanelListColumns();
   const manualOrder = useLibraryOrder("lorebook");
   const { active: manualOrderActive, orderItems: orderLibraryItems } = manualOrder;
   const folderDrag = useLibraryFolderDrag("lorebook");
@@ -154,7 +158,8 @@ export function LorebooksPanel() {
     }
   }, [activeChatMetadata]);
   const activeCharacterIds = useMemo(() => getChatCharacterIds(activeChat), [activeChat]);
-  const activePersonaId = activeChat?.personaId ?? null;
+  // The player card from either library (#10015, D5); the server matches it through both link lists.
+  const activePersonaId = chatPlayerCardId(activeChat);
   const activeChatId = activeChat?.id ?? null;
 
   const lorebookPages = useLorebookPages({
@@ -183,7 +188,10 @@ export function LorebooksPanel() {
   const deleteLorebookFolder = useDeleteLibraryFolder("lorebooks");
   const moveLorebookItem = useMoveLibraryItem("lorebooks");
   const openModal = useUIStore((s) => s.openModal);
-  const openLorebookDetail = useUIStore((s) => s.openLorebookDetail);
+  const openLorebookDetail = useAsideOpener(
+    "lorebooks",
+    useUIStore((s) => s.openLorebookDetail),
+  );
   const openLorebookBrowser = useUIStore((s) => s.openLorebookBrowser);
   const openLorebookLibrary = useUIStore((s) => s.openLorebookLibrary);
 
@@ -266,10 +274,8 @@ export function LorebooksPanel() {
           lb.enabled &&
           (lb.isGlobal ||
             activeLorebookIds.includes(lb.id) ||
-            (Array.isArray(lb.characterIds) && lb.characterIds.some((id) => activeCharacterIds.includes(id))) ||
-            (lb.characterId && activeCharacterIds.includes(lb.characterId)) ||
-            (Array.isArray(lb.personaIds) && lb.personaIds.includes(activePersonaId ?? "")) ||
-            (lb.personaId && lb.personaId === activePersonaId) ||
+            // The cast and the player, by either link list (#10015, D5).
+            lorebookLinkedToCards(lb, [...activeCharacterIds, activePersonaId]) ||
             (lb.chatId && lb.chatId === activeChatId)),
       );
     }
@@ -1083,6 +1089,7 @@ export function LorebooksPanel() {
                   </p>
                 ) : (
                   <PanelVirtualList
+                    columns={listColumns}
                     listKey={`lorebooks:folder:${folder.id}`}
                     count={folderItems.length}
                     getItemKey={(index) => folderItems[index]!.id}
@@ -1137,6 +1144,7 @@ export function LorebooksPanel() {
           )}
 
           <PanelVirtualList
+            columns={listColumns}
             listKey="lorebooks:root"
             count={rootLorebooks.length}
             getItemKey={(index) => rootLorebooks[index]!.id}

@@ -568,6 +568,7 @@ export const PROFESSOR_MARI_APP_DATA_ACTIONS = [
   "chat.messages",
   "chat.search",
   "chat.diagnose",
+  "chat.effective",
   "chat.updateMessage",
   "character.list",
   "character.get",
@@ -576,6 +577,8 @@ export const PROFESSOR_MARI_APP_DATA_ACTIONS = [
   "character.update",
   "character.onboarding.get",
   "character.onboarding.update",
+  "character.wardrobe.get",
+  "character.wardrobe.update",
   "character.rulesetSheet.get",
   "character.rulesetSheet.update",
   "character.mrpg.get",
@@ -587,6 +590,8 @@ export const PROFESSOR_MARI_APP_DATA_ACTIONS = [
   "persona.search",
   "persona.create",
   "persona.update",
+  "persona.wardrobe.get",
+  "persona.wardrobe.update",
   "persona.rulesetSheet.get",
   "persona.rulesetSheet.update",
   "persona.mrpg.get",
@@ -904,7 +909,7 @@ export const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
         data: {
           type: "object",
           description:
-            "Entity fields. For character/persona cards: description is a brief identity overview, personality is behavioral traits and mannerisms, backstory is the character's substantive history, and appearance is physical features/clothing. Keep those fields distinct. publicFace is the card minus its private parts, written only when the user asks (skill builtin-characters). character.create accepts name, description, personality, scenario, firstMes/firstMessage, mesExample, creatorNotes, backstory, appearance, aboutMe, publicFace, systemPrompt, postHistoryInstructions, tags, summary, comment, alternateGreetings, creator, and characterVersion. persona.create accepts aboutMe and publicFace too. lorebook.create accepts name, description, category, tags, book tuning (scanDepth, tokenBudget, entryLimit, recursive, maxRecursionDepth), and an entries array whose items contain name, content, description, keys, secondaryKeys, tag, constant, selective, selectiveLogic, matchWholeWords, caseSensitive, useRegex, position, depth, order, role, group, decisionStatement (plain statement), decisionMode (off/require/trigger), sticky, and cooldown. agent.create/update accepts promptTemplate and a settings object with activationQuestion (plain statement, max 500 chars; empty clears), activationThreshold (0.05–0.95), activationScanDepth, activationMaxSkip (1–100), activationPictures (0–3, newest chat pictures shown to a decision model that reads them; default 0), activationClips (0–1), runInterval (positive integer), activationKeywords; all these activation fields belong inside settings. decision.record accepts data.category (authoring/setupReminder/cachePlacement), answer (pending/allow/decline/suppress), source (user/memory/skill), sourceId (for Memory/Skill), quote (exact source body text), scope (turn/chat; default turn, setupReminder always chat). suppress is only for setupReminder. Read skill builtin-lorebook with skill.get for what each entry field does. home_widget.create accepts title, description, accent (cyan, orange, pink, or violet), and icon (sparkles, note, heart, star, book, or compass).",
+            "Entity fields. For character/persona cards: description is a brief identity overview, personality is behavioral traits and mannerisms, backstory is the character's substantive history, and appearance is physical features/clothing. Keep those fields distinct. publicFace is the card minus its private parts, written only when the user asks (skill builtin-characters). character.create accepts name, description, personality, scenario, firstMes/firstMessage, mesExample, creatorNotes, backstory, appearance, aboutMe, publicFace, systemPrompt, postHistoryInstructions, tags, summary, comment, alternateGreetings, creator, and characterVersion. persona.create and persona.update take the same card fields; persona-only values such as imageNegativeTags go under extensions, as on a character. lorebook.create accepts name, description, category, tags, book tuning (scanDepth, tokenBudget, entryLimit, recursive, maxRecursionDepth), and an entries array whose items contain name, content, description, keys, secondaryKeys, tag, constant, selective, selectiveLogic, matchWholeWords, caseSensitive, useRegex, position, depth, order, role, group, decisionStatement (plain statement), decisionMode (off/require/trigger), sticky, and cooldown. agent.create/update accepts promptTemplate and a settings object with activationQuestion (plain statement, max 500 chars; empty clears), activationThreshold (0.05–0.95), activationScanDepth, activationMaxSkip (1–100), activationPictures (0–3, newest chat pictures shown to a decision model that reads them; default 0), activationClips (0–1), runInterval (positive integer), activationKeywords; all these activation fields belong inside settings. decision.record accepts data.category (authoring/setupReminder/cachePlacement), answer (pending/allow/decline/suppress), source (user/memory/skill), sourceId (for Memory/Skill), quote (exact source body text), scope (turn/chat; default turn, setupReminder always chat). suppress is only for setupReminder. Read skill builtin-lorebook with skill.get for what each entry field does. home_widget.create accepts title, description, accent (cyan, orange, pink, or violet), and icon (sparkles, note, heart, star, book, or compass).",
         },
         patch: {
           type: "object",
@@ -916,10 +921,15 @@ export const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
           description:
             "For character.onboarding.update, prefer this over resending a list. variables and cardVariables each accept add (question objects), update (partial question objects matched by id first, else variableName), remove (ids or variableNames), and after (existing question id or variableName to insert the add batch after). Add appends by default. Omitted fields stay. Sent options replace that question's options. Requires a stored block. Send either the whole list or questionOps for a given list. Read builtin-onboarding.",
         },
+        itemOps: {
+          type: "object",
+          description:
+            "For character.wardrobe.update: change single Wardrobe items without resending the rest. add (whole items; id is made from the name when left out), update (partial items matched by id, else by name; omitted fields stay, null clears one, a sent tags/triggerTags/images list replaces that list), remove (ids or names), after (id or name to insert the add batch after; add appends by default). default: true on one outfit takes it off the others. Items you don't name stay exactly as stored. Read builtin-characters.",
+        },
         onboarding: {
           type: "object",
           description:
-            "The interactive onboarding block for character.onboarding.update. Put its fields (enabled, description, personality, backstory, appearance, scenario, variables, cardVariables) here directly, never inside another object. Each key you send replaces that whole field; omitted keys stay. Read skill builtin-onboarding with skill.get before writing one.",
+            "The Player Setup (onboarding) block for character.onboarding.update. Put its fields (enabled, description, personality, backstory, appearance, scenario, variables, cardVariables) here directly, never inside another object. Each key you send replaces that whole field; omitted keys stay. Read skill builtin-onboarding with skill.get before writing one.",
         },
       },
       required: ["action"],
@@ -1120,7 +1130,7 @@ export function workspaceCommandKnowledgePrompt() {
 
 \`app_data\` quick reference:
 - Shipped skills are procedures you must read, never optional docs: before the first write or multi-step answer on a surface one covers (characters, onboarding, lorebooks, presets, themes, extensions, decisions, home widgets, reply repair), \`skill.get\` it in that same response. Explaining how one of those surfaces works counts too — read its skill before you explain it. Acting without it is guessing.
-- Reads: \`chat.list|get|messages|search|diagnose\`, \`character.list|get|search|folder.list|onboarding.get|rulesetSheet.get\`, \`persona.list|get|search|rulesetSheet.get\`, \`lorebook.list|get|entries|getEntry|search|testScan|folder.list|libraryFolder.list\`, \`theme.list|active|get\`, \`personal_extension.list|get|search\`, \`agent.list|get|search|runs\`, \`preset.list|get|search|sections|getSection|groups|getGroup|choiceBlocks|getChoiceBlock\`, \`home_widget.list|get\`, \`skill.list|get\`, \`instruction.list|get\`. Reads take the record id at the top level (\`id\` for \`skill.get\`, \`characterId\` for \`character.get\`); \`data\` carries entity fields a write sets, never a read's id.
+- Reads: \`chat.list|get|messages|search|diagnose|effective\`, \`character.list|get|search|folder.list|onboarding.get|rulesetSheet.get\`, \`persona.list|get|search|rulesetSheet.get\`, \`lorebook.list|get|entries|getEntry|search|testScan|folder.list|libraryFolder.list\`, \`theme.list|active|get\`, \`personal_extension.list|get|search\`, \`agent.list|get|search|runs\`, \`preset.list|get|search|sections|getSection|groups|getGroup|choiceBlocks|getChoiceBlock\`, \`home_widget.list|get\`, \`skill.list|get\`, \`instruction.list|get\`. Reads take the record id at the top level (\`id\` for \`skill.get\`, \`characterId\` for \`character.get\`); \`data\` carries entity fields a write sets, never a read's id. To explain where a setting comes from, read \`chat.effective\` (\`chatId\`; the chat's connection, preset and generation parameters) or \`agent.list\`/\`agent.get\` (each agent's model, fallback and output limit), which give each value with the layer it comes from, before you search the source.
 - Chat reading: use \`chat.messages\` with \`chatId\`; preserve user-requested bounds with \`last\` or \`afterPost\`, and page only inside that range with \`limit\` and \`offset\`.
 - Oversized chat ranges elide \`messages\`; re-read one post with \`last: 1\` or \`afterPost\`, \`field: "messages[0].content"\`, and \`offset\`/\`limit\` content windows.
 - Themes: read skill \`builtin-themes\` with \`skill.get\` BEFORE you create, edit or activate a theme, explain what custom CSS can reach, or style one chat's card. \`apply\` is read from the top level only, and a theme is one document-wide \`<style>\`: keep it to paint on the documented classes, never to hide, move or fake a control.
@@ -1131,7 +1141,7 @@ export function workspaceCommandKnowledgePrompt() {
 - Lorebook folders are two things: \`lorebook.folder.*\` (with \`lorebookId\`; \`parentFolderId\` only for a nested folder) organizes entries inside one book, while \`lorebook.libraryFolder.*\` is the main Lorebooks panel.
 - Reply diagnosis and repair: read skill \`builtin-repair\` with \`skill.get\` before you diagnose a bad reply (cut off, empty, a character who forgets or ignores their card) or fix one. Never present a hand-written "corrected" reply as text: \`chat.updateMessage\` is the only repair path and it adds a swipe. The skill has the diagnose-first order, the finding codes and the repair rules.
 - Deleting a lorebook entry: use \`lorebook.deleteEntry\` with the entry's \`entryId\` and \`apply:true\` — it removes that one entry and shows a change card. NEVER delete a lorebook entry with a raw \`mari db delete\`: its \`--where\` selector can match and permanently remove far more rows than you intend. If a raw \`mari db delete\` is ever unavoidable, dry-run it first (omit \`--apply\`) and confirm the exact affected-row count before applying.
-- Interactive onboarding (a card's persona template plus questions the player answers when a Roleplay chat starts) is a procedure with validation rules, not a plain field edit: call \`skill.get\` with top-level \`id: "builtin-onboarding"\` BEFORE you write or change one, and follow it. Read it with \`character.onboarding.get\` (\`characterId\`; also returns its problems and a sample persona), write it with \`character.onboarding.update\` (\`characterId\`, \`onboarding\`, \`reason\`, \`apply\`). User-facing reference: \`docs_read docs/characters/interactive-onboarding.md\`.
+- Player Setup (interactive onboarding: a card's persona template plus questions answered when a chat starts) is a procedure with validation rules, not a plain field edit: call \`skill.get\` with top-level \`id: "builtin-onboarding"\` BEFORE you write or change one, and follow it. Read it with \`character.onboarding.get\` (\`characterId\`; also returns its problems and a sample persona), write it with \`character.onboarding.update\` (\`characterId\`, \`onboarding\`, \`reason\`, \`apply\`). User-facing reference: \`docs_read docs/characters/interactive-onboarding.md\`.
 - MRPG picks (Game Mode tree, strong and weak stats): \`character|persona.mrpg.get|update\`, \`patch\` {tree, strong, weak}. Read \`builtin-mrpg\` first (classes, build advice).
 - Game Mode ruleset sheets (a character's or persona's sheet for an installed ruleset, under Stats > Ruleset sheets): read with \`persona.rulesetSheet.get\` or \`character.rulesetSheet.get\` (\`personaId\`/\`characterId\`; without \`rulesetId\` it lists the stored sheets and installed rulesets, with it the sheet's \`build\`, worked-out \`values\` and the \`layout\` of ids and bounds). Write with \`persona.rulesetSheet.update\` or \`character.rulesetSheet.update\` (\`rulesetId\`, \`patch\`, \`reason\`, \`apply\`). \`patch\` merges into the build by the ruleset's own ids: \`abilities\` {id: score}, \`skills\`/\`saves\` {id: tier id}, \`bonuses\` {id: number}, \`fields\` {id: value}, with \`null\` clearing a value back to its default; \`lists\` {listId: {update: [{index, cells}], remove: [index], add: [row]}} or {set: [rows]} to replace a list. A missing sheet starts blank. Calculated values and live state (current hit points, spent slots) are not written here. The server refuses any id or value the ruleset does not allow and lists every problem: fix them and resend.
 - Prompt presets: read skill \`builtin-presets\` with \`skill.get\` BEFORE you create a preset, change a section, group, marker or choice block, or explain what a preset sends to the prompt. \`preset.update\` with \`data.sections\` replaces \`sectionOrder\` unless you send the complete order.
@@ -1935,6 +1945,7 @@ function parseTextualWorkspaceCommandCalls(content: string): WorkspaceCommandCal
 // text passes through here in parseAssistantWorkspaceAction; command arguments and debug logs stay raw.
 const INTERNAL_NAME_WORDS: Record<string, string> = {
   "chat.diagnose": "the chat checkup",
+  "chat.effective": "the chat settings lookup",
   "agent.list": "your installed agents",
   "agent.catalog.get": "the agent catalog",
   "agent.documentation.get": "the agent user guide",
@@ -2616,14 +2627,14 @@ export function replyCheckupChatId(text: string, context: ProfessorMariAskContex
 }
 
 // Exported for the regression lane (L1: `agent.runs` must classify as read-only;
-// L4: `lorebook.testScan` must classify as read-only too; R3: `chat.diagnose` too).
+// L4: `lorebook.testScan` must classify as read-only too; R3: `chat.diagnose` too; #10220: `chat.effective` too).
 export function appDataActionLooksReadOnly(action: unknown): boolean {
   if (typeof action !== "string") return false;
   const normalized = action
     .trim()
     .toLowerCase()
     .replace(/[-_\s]+/g, "");
-  return /\.(list|get|getentry|search|active|entries|messages|sections|getsection|groups|getgroup|choiceblocks|getchoiceblock|runs|testscan|diagnose)$/.test(
+  return /\.(list|get|getentry|search|active|entries|messages|sections|getsection|groups|getgroup|choiceblocks|getchoiceblock|runs|testscan|diagnose|effective)$/.test(
     normalized,
   );
 }
@@ -5593,7 +5604,7 @@ export class ProfessorMariWorkspaceService {
       candidate.kind === "character"
         ? await characters.getById(candidate.id)
         : candidate.kind === "persona"
-          ? await characters.getPersona(candidate.id)
+          ? await characters.getPersona(candidate.id).then((row) => row && { ...row, name: row.data.name })
           : candidate.kind === "lorebook"
             ? await createLorebooksStorage(this.app.db).getById(candidate.id)
             : candidate.kind === "preset"

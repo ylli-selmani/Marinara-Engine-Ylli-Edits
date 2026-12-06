@@ -44,8 +44,13 @@ const JobPickerWindow = lazy(() =>
 const CreateConnectionModal = lazy(() =>
   import("../modals/CreateConnectionModal").then((module) => ({ default: module.CreateConnectionModal })),
 );
+// The window waits for the Connection editor's code too, so its fields render with it rather than growing it under
+// a tap a moment later (#10105, review of #10108). A failed preload never holds the window back.
 const JobSettingsWindow = lazy(() =>
-  import("../connections/DeviceDetail").then((module) => ({ default: module.JobSettingsWindow })),
+  import("../connections/DeviceDetail").then(async (module) => {
+    await module.preloadConnectionEditor();
+    return { default: module.JobSettingsWindow };
+  }),
 );
 const DeviceDetailWindow = lazy(() =>
   import("../connections/DeviceDetail").then((module) => ({ default: module.DeviceDetailWindow })),
@@ -127,6 +132,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -155,6 +161,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -194,6 +201,7 @@ export function ModalRenderer() {
         <ConnectionAccountEditor
           accountId={(modal?.props?.accountId as string) ?? ""}
           replaceKey={modal?.props?.replaceKey === true}
+          stepAside={modal?.props?.stepAside === true}
           onClose={closeModal}
         />
       );
@@ -204,6 +212,7 @@ export function ModalRenderer() {
           open
           onClose={closeModal}
           defaultName={(modal?.props?.defaultName as string | undefined) ?? undefined}
+          stepAside={modal?.props?.stepAside === true}
         />
       );
       break;
@@ -222,6 +231,11 @@ export function ModalRenderer() {
     case "docs-viewer":
       content = (
         <DocsViewerModal
+          key={
+            modal?.props?.packageId
+              ? `package:${String(modal.props.packageId)}:${typeof modal.props.initialDoc === "string" ? modal.props.initialDoc : "overview"}`
+              : "docs"
+          }
           open
           onClose={closeModal}
           initialDoc={(modal?.props?.initialDoc as string | null) ?? null}

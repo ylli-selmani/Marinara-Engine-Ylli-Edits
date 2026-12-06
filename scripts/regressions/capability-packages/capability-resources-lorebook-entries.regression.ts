@@ -1,5 +1,5 @@
 /**
- * Capability API 1.839: entry-level lorebook reads and writes on `api.runtime.resources`, for packages that manage
+ * Capability API 1.849: entry-level lorebook reads and writes on `api.runtime.resources`, for packages that manage
  * lorebooks (the Lorebook Manager). Summaries carry no content; create returns the stored entry with its id; update
  * validates like the editor, keeps unrelated fields, refuses locked entries unless the patch only unlocks them, and
  * keeps a character's embedded book in sync.

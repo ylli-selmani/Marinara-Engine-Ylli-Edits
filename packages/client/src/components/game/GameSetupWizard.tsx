@@ -1,3 +1,4 @@
+import { withChatPersona } from "../../lib/chat-cards";
 import { GameStoryBoundariesFields } from "./GameStoryBoundariesFields";
 import {
   audioConnectionSupportsGeneration,
@@ -104,7 +105,7 @@ import { NeedsModelChip } from "../connections/NeedsModelChip";
 import { ConnectionSelect } from "../connections/ConnectionSelect";
 import { CharacterSelect } from "../characters/CharacterSelect";
 import { useDefaultPreset, usePresets } from "../../hooks/use-presets";
-import { useCharacterGroups, usePersonas } from "../../hooks/use-characters";
+import { useCharacterGroups, usePersona, usePersonas } from "../../hooks/use-characters";
 import { GameRulesetUpdate } from "./GameRulesetUpdate";
 import { GameSetupRulesChooser, GameSetupRulesetSheetStatus } from "./GameSetupRulesChooser";
 import { getCombatStyle, isBuiltInCombatStyle, listCombatStyles, resolveCombatStyle } from "./combat-styles";
@@ -148,6 +149,7 @@ import {
   resolveGameSetupImport,
 } from "../../lib/game-setup-share";
 import { downloadJsonFile, sanitizeExportFilenamePart } from "../../lib/download-json";
+import { openAddConnection } from "../../lib/add-connection";
 import {
   filterAudioGenerationConnections,
   matchesAudioGenerationConnectionId,
@@ -803,6 +805,7 @@ export function GameSetupWizard({
   const { data: promptPresetsList, isLoading: promptPresetsLoading } = usePresets();
   const { data: defaultPreset } = useDefaultPreset();
   const { data: personasList, isLoading: personasLoading } = usePersonas();
+  const { data: selectedPersona } = usePersona(personaId, { inChat: true });
   const { data: characterGroupsList } = useCharacterGroups();
   const { data: lorebooksList, isLoading: lorebooksLoading } = useLorebooks();
   const { data: installedAgentManifests = [], isLoading: installedAgentsLoading } = useCapabilityAgentRegistry();
@@ -994,7 +997,7 @@ export function GameSetupWizard({
         : selectedPromptPreset?.gamePrompt?.trim() || DEFAULT_GAME_SYSTEM_PROMPT,
     [gamePresentation, selectedPromptPreset?.gamePrompt],
   );
-  const personas = useMemo(() => personasList ?? [], [personasList]);
+  const personas = useMemo(() => withChatPersona(personasList, selectedPersona), [personasList, selectedPersona]);
   const characterFolders = useMemo(
     () =>
       ((characterGroupsList ?? []) as CharacterGroup[]).map((group) => ({
@@ -3295,8 +3298,16 @@ export function GameSetupWizard({
                           className="w-full rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1.5 text-xs text-[var(--foreground)]"
                         />
                         {audioConnections.length === 0 && (
-                          <p className="mt-1 text-[0.55rem] text-amber-700 dark:text-amber-400/80">
+                          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[0.55rem] text-amber-700 dark:text-amber-400/80">
                             {localizeUi("connections.audioGeneration.setupEmpty")}
+                            {/* Add account opens over the wizard on its Music filter, like the import button above. */}
+                            <button
+                              type="button"
+                              onClick={() => openAddConnection({ kind: "music" })}
+                              className="font-medium text-[var(--primary)] hover:underline focus-visible:underline focus-visible:outline-none max-sm:min-h-11"
+                            >
+                              {localizeUi("connections.add.title")}
+                            </button>
                           </p>
                         )}
                       </div>

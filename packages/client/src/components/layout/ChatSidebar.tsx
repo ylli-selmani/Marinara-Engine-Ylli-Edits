@@ -32,6 +32,7 @@ import {
   CalendarClock,
   TextSearch,
   Activity,
+  PictureInPicture2,
 } from "lucide-react";
 import { openActivityOverview, openGlobalSearch } from "../../lib/chat-insights";
 import {
@@ -61,7 +62,10 @@ import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { chatBackgroundMetadataToUrl } from "../../lib/backgrounds";
 import { formatRelativeContact } from "../../lib/relative-time";
 import { ChatRowPeek } from "./ChatRowPeek";
-import { Fragment, lazy, Suspense, useState, useCallback, useMemo, useRef, useEffect } from "react";
+import { Fragment, lazy, Suspense, useState, useCallback, useContext, useMemo, useRef, useEffect } from "react";
+import { floatFromSidebar, sidebarPullFor, usePanelFloatAvailable } from "./PanelFloatHost";
+import { zapSidebarHome } from "../../lib/zap-home";
+import { PanelInWindowContext } from "./panel-layout";
 import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { usePresenceClock } from "../../hooks/use-presence-clock";
 import { usePanelKeyboardFocus } from "./use-panel-keyboard-focus";
@@ -86,7 +90,7 @@ import { resolveLiveConversationStatus } from "../../lib/conversation-presence-s
 import { Modal } from "../ui/Modal";
 import { SHEET_CHOICE_GROUP_CLASS, SHEET_CHOICE_ROW_CLASS } from "../ui/neutral-surface-styles";
 import { Reorder } from "framer-motion";
-import { parseChatMetadata, getChatDisplayName } from "../../lib/chat-display";
+import { parseChatMetadata, getChatDisplayName, normalizeChatCharacterIds } from "../../lib/chat-display";
 import { buildChatBranchRows, hasChatBranchLineage, type BranchTreeRow } from "../../lib/chat-branch-tree";
 import {
   compareChatsByActivityDesc,
@@ -191,21 +195,6 @@ function toSearchText(value: unknown): string {
   return typeof value === "string" ? value : value == null ? "" : String(value);
 }
 
-function normalizeChatCharacterIds(value: unknown): string[] {
-  const parsed = (() => {
-    if (typeof value !== "string") return value;
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value.trim() ? [value] : [];
-    }
-  })();
-
-  return Array.isArray(parsed)
-    ? parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim())
-    : [];
-}
-
 function getNextUnnamedFolderName(existingFolders: Array<{ name: string }>): string {
   const names = new Set(existingFolders.map((folder) => folder.name.trim().toLowerCase()).filter(Boolean));
   if (!names.has("unnamed")) return "unnamed";
@@ -272,7 +261,6 @@ export function ChatSidebar() {
   const activeChatId = useChatStore((s) => s.activeChatId);
   const setActiveChatId = useChatStore((s) => s.setActiveChatId);
   const unreadCounts = useChatStore((s) => s.unreadCounts);
-  const hydrateUnread = useChatStore((s) => s.hydrateUnread);
   // Liveness signals for the rows. All three are already maintained per-chat by the store,
   // so a backgrounded chat can show what it is doing without any extra fetching.
   // `inputDrafts` writes are debounced (ConversationInput handleInput), so subscribing to
@@ -295,14 +283,19 @@ export function ChatSidebar() {
   const closeAllDetails = useUIStore((s) => s.closeAllDetails);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const sidebarIsOpen = useUIStore(selectSidebarShown);
+  // In its floating window the window's header stands in for this one (#10065).
+  const inWindow = useContext(PanelInWindowContext);
+  const floatAvailable = usePanelFloatAvailable();
+  const floatLabel = localizeUi("ui.layout.panelFloat.float", { panel: localize("Chats") });
   const sidebarNavRef = useRef<HTMLElement>(null);
-  const closeSidebarFromKeyboard = useCallback(() => setSidebarOpen(false), [setSidebarOpen]);
+  // #10240: closed by hand (its X, Escape), the list zaps into the sidebar toggle.
+  const closeSidebarByHand = useCallback(() => zapSidebarHome("chats", () => setSidebarOpen(false)), [setSidebarOpen]);
   const sidebarKeyboard = usePanelKeyboardFocus({
     open: sidebarIsOpen,
     containerRef: sidebarNavRef,
     // On a phone Chats is a row of the top bar's More menu, so focus goes back to More.
     toggleSelector: '[data-component="TopBar"] [data-tour="sidebar-toggle"], [data-topbar-more]',
-    onClose: closeSidebarFromKeyboard,
+    onClose: closeSidebarByHand,
   });
   const chatModeShortcutRequest = useUIStore((s) => s.chatModeShortcutRequest);
   const setPendingNewChatMode = useChatStore((s) => s.setPendingNewChatMode);
@@ -362,8 +355,12 @@ export function ChatSidebar() {
     setSelectedChatIds(new Set());
   }, []);
 
+  // The list keeps one instance and pauses while hidden (PanelHome, #10065); its effects run again when it shows, so
+  // a request is applied once, not on every return.
+  const handledShortcutRef = useRef<typeof chatModeShortcutRequest>(null);
   useEffect(() => {
-    if (!chatModeShortcutRequest) return;
+    if (!chatModeShortcutRequest || handledShortcutRef.current === chatModeShortcutRequest) return;
+    handledShortcutRef.current = chatModeShortcutRequest;
     setActiveTab(chatModeShortcutRequest.mode);
     setSearchQuery("");
     setActiveTag(null);
@@ -371,8 +368,11 @@ export function ChatSidebar() {
     exitMultiSelect();
   }, [chatModeShortcutRequest, exitMultiSelect]);
 
-  // Exit multi-select when switching tabs
+  // Exit multi-select when switching tabs: an actual switch, not the list showing again (PanelHome, #10065).
+  const shownTabRef = useRef(activeTab);
   useEffect(() => {
+    if (shownTabRef.current === activeTab) return;
+    shownTabRef.current = activeTab;
     exitMultiSelect();
     setActiveTag(null);
     setTagsExpanded(false);
@@ -617,32 +617,7 @@ export function ChatSidebar() {
   }, [folders, activeTab]);
   const folderOrder = sort === "custom" ? localFolderOrder : modeFolders.map((folder) => folder.id);
 
-  useEffect(() => {
-    const allChats = chats ?? [];
-    const unread = allChats
-      .map((chat) => {
-        const metadata = parseChatMetadata(chat.metadata);
-        const count = typeof metadata.autonomousUnreadCount === "number" ? metadata.autonomousUnreadCount : 0;
-        if (count <= 0) return null;
-        const characterId =
-          (Array.isArray(metadata.autonomousUnreadCharacterIds)
-            ? metadata.autonomousUnreadCharacterIds.find((id): id is string => typeof id === "string")
-            : null) ?? normalizeChatCharacterIds(chat.characterIds)[0];
-        const character = characterId ? charLookup.get(characterId) : null;
-        return {
-          chatId: chat.id,
-          count,
-          characterName: character?.name ?? "Someone",
-          avatarUrl: character?.avatarUrl ?? null,
-          avatarCrop: character?.avatarCrop ?? null,
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
-    hydrateUnread(
-      unread,
-      allChats.map((chat) => chat.id),
-    );
-  }, [chats, charLookup, hydrateUnread]);
+  // Unread counts and bubbles come from the server's list in AppShell (useChatUnreadHydration, #10065).
 
   // ── Sync sidebar tab + folder with the currently active chat ──
   // Covers: recent-chat clicks, page refresh, connected-chat switch,
@@ -1539,36 +1514,59 @@ export function ChatSidebar() {
       data-component="ChatSidebar"
       aria-label={localize("Chat navigation")}
       tabIndex={-1}
-      onKeyDown={sidebarKeyboard.onKeyDown}
+      // In its window, Escape is the window's: it closes the window (PanelFloatHost), not the sidebar's list.
+      onKeyDown={inWindow ? undefined : sidebarKeyboard.onKeyDown}
       className="mari-chat-sidebar mari-chrome-token-scope flex h-full flex-col outline-none"
     >
-      {/* Header */}
-      <div className="mari-sidebar-header relative flex h-12 items-center justify-between px-4">
-        <div className="absolute inset-x-0 bottom-0 h-px bg-[var(--border)]/30" />
-        <div className="flex min-w-0 items-center gap-2.5">
-          <ChatSidebarTitleIcon />
-          <h2 className="mari-chrome-text-strong truncate text-sm font-semibold">{localize("Chats")}</h2>
-          <HelpTooltip
-            text={t("navigation.sidebarHelp.chats")}
-            ariaLabel={t("navigation.sidebarHelp.button", { sidebar: localize("Chats") })}
-            side="bottom"
-            wide
-            className="shrink-0 [@media(pointer:coarse)]:-ml-3"
-            buttonClassName="justify-center [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
-          />
+      {/* Header. In the sidebar it pulls Chats out like the panels' headers do (#10021); in its window, the window's
+          own header stands in for it (#10065). */}
+      {!inWindow && (
+        <div
+          className={cn(
+            "mari-sidebar-header relative flex h-12 items-center justify-between px-4",
+            floatAvailable && "cursor-grab select-none",
+          )}
+          onPointerDown={floatAvailable ? (event) => sidebarPullFor("chats")?.(event) : undefined}
+        >
+          <div className="absolute inset-x-0 bottom-0 h-px bg-[var(--border)]/30" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <ChatSidebarTitleIcon />
+            <h2 className="mari-chrome-text-strong truncate text-sm font-semibold">{localize("Chats")}</h2>
+            <HelpTooltip
+              text={t("navigation.sidebarHelp.chats")}
+              ariaLabel={t("navigation.sidebarHelp.button", { sidebar: localize("Chats") })}
+              side="bottom"
+              wide
+              className="shrink-0 [@media(pointer:coarse)]:-ml-3"
+              buttonClassName="justify-center [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+            />
+          </div>
+          <div className="flex min-w-0 shrink-0 items-center gap-1">
+            <PersonalExtensionContributionSlot surface="chats" position="header" className="max-w-28" />
+            {floatAvailable && (
+              <button
+                type="button"
+                data-tour="sidebar-float"
+                onClick={() => floatFromSidebar("chats")}
+                aria-pressed="false"
+                aria-label={floatLabel}
+                title={floatLabel}
+                className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90"
+              >
+                <PictureInPicture2 size="0.875rem" />
+              </button>
+            )}
+            <button
+              onClick={closeSidebarByHand}
+              className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
+              title={localize("Close")}
+              aria-label={localize("Close chats")}
+            >
+              <X size="0.875rem" />
+            </button>
+          </div>
         </div>
-        <div className="flex min-w-0 shrink-0 items-center gap-1">
-          <PersonalExtensionContributionSlot surface="chats" position="header" className="max-w-28" />
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="mari-chrome-control mari-chrome-control--small mari-accent-animated shrink-0 p-1.5 active:scale-90 max-md:h-9 max-md:w-9 [@media(pointer:coarse)]:h-9 [@media(pointer:coarse)]:w-9"
-            title={localize("Close")}
-            aria-label={localize("Close chats")}
-          >
-            <X size="0.875rem" />
-          </button>
-        </div>
-      </div>
+      )}
 
       <PersonalExtensionContributionSlot
         surface="chats"
@@ -2386,9 +2384,11 @@ function UserStatusFooter({
   const setUserStatusManual = useUIStore((s) => s.setUserStatusManual);
   const setUserActivity = useUIStore((s) => s.setUserActivity);
   const rememberUserActivity = useUIStore((s) => s.rememberUserActivity);
+  const forgetUserActivity = useUIStore((s) => s.forgetUserActivity);
   const [open, setOpen] = useState(false);
   const [activityFocused, setActivityFocused] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const activityInputRef = useRef<HTMLInputElement>(null);
 
   // Close on click outside
   useEffect(() => {
@@ -2418,6 +2418,7 @@ function UserStatusFooter({
     (activity: string) => {
       setUserActivity(activity);
       rememberUserActivity(activity);
+      activityInputRef.current?.focus();
       setActivityFocused(false);
     },
     [rememberUserActivity, setUserActivity],
@@ -2449,25 +2450,6 @@ function UserStatusFooter({
           ))}
         </div>
       )}
-      {activityFocused && !open && recentActivitySuggestions.length > 0 && (
-        <div className="absolute bottom-full left-2 right-2 mb-1 rounded-xl bg-[var(--popover)] p-1.5 shadow-xl ring-1 ring-[var(--border)]/40">
-          <div className="px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
-            {localizeUi("ui.layout.userstatusfooter.recentStatus")}
-          </div>
-          {recentActivitySuggestions.map((activity) => (
-            <button
-              key={activity}
-              type="button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => applyRecentActivity(activity)}
-              className="mari-chrome-control mari-chrome-control--small w-full min-w-0 justify-start text-left text-xs"
-            >
-              <span className="truncate">{activity}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       <div className="flex min-w-0 items-center gap-1.5">
         <button
           onClick={() => setOpen((v) => !v)}
@@ -2478,28 +2460,72 @@ function UserStatusFooter({
           <span className={`h-2 w-2 shrink-0 rounded-full ${current.color}`} />
           <span className="mari-chrome-text max-w-20 truncate text-xs">{current.label}</span>
         </button>
-        <input
-          value={userActivity}
-          onChange={(event) => setUserActivity(event.target.value)}
-          onFocus={() => setActivityFocused(true)}
-          onBlur={() => {
+        <div
+          className="flex min-w-0 flex-1"
+          onBlur={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget)) return;
             commitCurrentActivity();
             setActivityFocused(false);
           }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.currentTarget.blur();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              setActivityFocused(false);
-              event.currentTarget.blur();
-            }
-          }}
-          maxLength={120}
-          placeholder={localizeUi("ui.layout.userstatusfooter.whatAreYouDoing")}
-          aria-label={localizeUi("ui.layout.userstatusfooter.customActivity")}
-          className="mari-chrome-field mari-chrome-field--compact min-w-0 flex-1 px-2 py-1 text-xs max-md:h-9 max-md:min-h-9"
-        />
+        >
+          <input
+            ref={activityInputRef}
+            value={userActivity}
+            onChange={(event) => setUserActivity(event.target.value)}
+            onFocus={() => setActivityFocused(true)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setActivityFocused(false);
+                event.currentTarget.blur();
+              }
+            }}
+            maxLength={120}
+            placeholder={localizeUi("ui.layout.userstatusfooter.whatAreYouDoing")}
+            aria-label={localizeUi("ui.layout.userstatusfooter.customActivity")}
+            className="mari-chrome-field mari-chrome-field--compact min-w-0 flex-1 px-2 py-1 text-xs max-md:h-9 max-md:min-h-9"
+          />
+          {activityFocused && !open && recentActivitySuggestions.length > 0 && (
+            <div className="absolute bottom-full left-2 right-2 mb-1 rounded-xl bg-[var(--popover)] p-1.5 shadow-xl ring-1 ring-[var(--border)]/40">
+              <div className="px-2 pb-1 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">
+                {localizeUi("ui.layout.userstatusfooter.recentStatus")}
+              </div>
+              {recentActivitySuggestions.map((activity) => {
+                const removeLabel = localizeUi("ui.layout.userstatusfooter.removeRecentStatus", { activity });
+                return (
+                  <div key={activity} className="mari-recent-status-row relative flex">
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => applyRecentActivity(activity)}
+                      className="mari-chrome-control mari-chrome-control--small w-full px-8! text-xs max-md:px-9!"
+                    >
+                      <span className="truncate">{activity}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={removeLabel}
+                      title={removeLabel}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        activityInputRef.current?.focus();
+                        forgetUserActivity(activity);
+                      }}
+                      className={cn(
+                        "absolute inset-y-0 right-0 flex w-8 items-center justify-center rounded-lg text-[var(--marinara-chat-chrome-button-text)] transition-colors max-md:w-9 rtl:left-0 rtl:right-auto",
+                        "hover:text-[var(--marinara-chat-chrome-button-text-hover)] focus-visible:text-[var(--marinara-chat-chrome-button-text-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)]",
+                      )}
+                    >
+                      <X size="0.75rem" className="mari-rgb-static-icon" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           onClick={openActivityOverview}

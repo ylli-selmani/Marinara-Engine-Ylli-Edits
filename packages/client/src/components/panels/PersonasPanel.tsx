@@ -1,4 +1,5 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
 import { useLibraryOrder } from "../../hooks/use-library-order";
 // ──────────────────────────────────────────────
 // Panel: User Personas
@@ -49,6 +50,7 @@ import { LibraryToolbar } from "../ui/LibraryToolbar";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { PanelLoadMoreBar } from "./PanelLoadMoreBar";
 import { PanelVirtualList } from "./PanelVirtualList";
+import { usePanelListColumns } from "../layout/panel-layout";
 import { PanelListSkeleton } from "../ui/PanelStates";
 import {
   formatCardLibraryMeta,
@@ -120,6 +122,8 @@ function useTouchSafePersonaDragMode() {
 }
 
 export function PersonasPanel() {
+  // #10024: a wide floating window lays the rows out in columns.
+  const listColumns = usePanelListColumns();
   const manualOrder = useLibraryOrder("persona");
   const { active: manualOrderActive, orderItems: orderLibraryItems } = manualOrder;
   const folderDrag = useLibraryFolderDrag("persona");
@@ -132,7 +136,10 @@ export function PersonasPanel() {
   const createPGroup = useCreatePersonaGroup();
   const updatePGroup = useUpdatePersonaGroup();
   const deletePGroup = useDeletePersonaGroup();
-  const openPersonaDetail = useUIStore((s) => s.openPersonaDetail);
+  const openPersonaDetail = useAsideOpener(
+    "personas",
+    useUIStore((s) => s.openPersonaDetail),
+  );
   const openPersonaLibrary = useUIStore((s) => s.openPersonaLibrary);
   const openBotBrowser = useUIStore((s) => s.openBotBrowser);
   const openModal = useUIStore((s) => s.openModal);
@@ -200,7 +207,7 @@ export function PersonasPanel() {
   }, [clientOnlyPersonaFilterActive, serverSearch, sort, localizeUi, personaPages.dataUpdatedAt]);
 
   const handleCreate = () => {
-    openModal("create-persona");
+    openModal("create-persona", { stepAside: true });
   };
 
   const handleAvatarClick = (e: React.MouseEvent, id: string) => {
@@ -834,6 +841,7 @@ export function PersonasPanel() {
                   </p>
                 ) : (
                   <PanelVirtualList
+                    columns={listColumns}
                     listKey={`personas:folder:${group.id}`}
                     count={renderableMemberIds.length}
                     getItemKey={(index) => renderableMemberIds[index]!}
@@ -1045,6 +1053,7 @@ export function PersonasPanel() {
       )}
 
       <PanelVirtualList
+        columns={listColumns}
         listKey="personas:root"
         count={visibleRootPersonas.length}
         getItemKey={(index) => visibleRootPersonas[index]!.id}

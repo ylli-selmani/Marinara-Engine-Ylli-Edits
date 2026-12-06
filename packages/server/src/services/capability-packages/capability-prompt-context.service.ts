@@ -10,7 +10,7 @@ import { currentRoomGeneration } from "../multiplayer/generation-policy.js";
 import { logRateLimited } from "../../lib/log-rate-limit.js";
 
 /** Read-only view of the turn handed to each contributor. */
-/** Capability API 1.839. The chat's current World Maps location, as the Engine's own lorebook scan uses it. */
+/** Capability API 1.849. The chat's current World Maps location, as the Engine's own lorebook scan uses it. */
 export interface CapabilityPromptContextLocation {
   /** The World Maps location id (`loc:<id>` as an EntityRef). */
   locationId: string;
@@ -35,19 +35,19 @@ export interface CapabilityPromptContextRequest {
   /** The preset's section wrap format, so a contributor's block matches the prompt around it. */
   wrapFormat?: "xml" | "markdown" | "none";
   /**
-   * Capability API 1.839. On a regenerate or swipe, the message being replaced. The Engine leaves it (and anything
+   * Capability API 1.849. On a regenerate or swipe, the message being replaced. The Engine leaves it (and anything
    * after it) out of its own lorebook scan, so a contributor reading the chat should too, or every swipe matches
    * against the previous swipe's text.
    */
   regenerateMessageId?: string | null;
   /**
-   * Capability API 1.839. Where the chat is on its World Maps map this turn (travel and swipes already resolved),
+   * Capability API 1.849. Where the chat is on its World Maps map this turn (travel and swipes already resolved),
    * when World Maps is added to the chat and its map belongs to this mode. A package that claims lorebooks should
    * inject the linked entries itself, since a claim also skips them in the Engine's scan.
    */
   currentLocation?: CapabilityPromptContextLocation | null;
   /**
-   * Capability API 1.839. The context is only shown (Peek Prompt) or used for a dry run, never sent as a turn.
+   * Capability API 1.849. The context is only shown (Peek Prompt) or used for a dry run, never sent as a turn.
    * Return the same text, but record nothing (no activity logs, no counters).
    */
   preview?: boolean;
@@ -124,7 +124,7 @@ export function registerCapabilityPromptContext(
  *  the turn, so building the prompt can't wait on one indefinitely. */
 export const CONTRIBUTOR_TIMEOUT_MS = 2_000;
 
-/** The longest a contributor may ask for (capability API 1.839). */
+/** The longest a contributor may ask for (capability API 1.849). */
 export const CONTRIBUTOR_MAX_TIMEOUT_MS = 5_000;
 
 /** A requested deadline, clamped to [{@link CONTRIBUTOR_TIMEOUT_MS}, {@link CONTRIBUTOR_MAX_TIMEOUT_MS}]. */

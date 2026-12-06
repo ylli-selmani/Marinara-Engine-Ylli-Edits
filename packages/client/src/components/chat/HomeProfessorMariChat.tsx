@@ -13,7 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
 import { professorMariWorkspaceStatusKeys } from "../../hooks/use-professor-mari-workspace-status";
 import { useDismiss } from "../../hooks/use-dismiss";
 import { useMariPresence, useMarkMariRunSeen } from "../../hooks/use-mari-presence";
@@ -238,6 +238,23 @@ import { useMariChatHistoryActions } from "./mari/use-mari-chat-history-actions"
 import { useMariMessageActions } from "./mari/use-mari-message-actions";
 import { useMariWorkspaceRun } from "./mari/use-mari-workspace-run";
 import { MariOmnibarHeaderChrome } from "./mari/MariOmnibarHeaderChrome";
+
+// #10090: her pane's mount asks for her status from two effects in one effect flush, and each answer re-rendered her
+// whole window mid-reveal. Identical reads started in the same task share one request (their updates then land in one
+// batch). Only the same task: a later read, like the refetch after a mode write lands, must ask afresh rather than join
+// a poll that started before the write. `writes` carries her write counters, so a read never spans a write either.
+let sharedWorkspaceStatusRead: { key: string; request: Promise<MariWorkspaceStatus> } | null = null;
+function readWorkspaceStatusShared(query: string, writes: string): Promise<MariWorkspaceStatus> {
+  const key = `${query}|${writes}`;
+  if (sharedWorkspaceStatusRead?.key === key) return sharedWorkspaceStatusRead.request;
+  const request = api.get<MariWorkspaceStatus>(`/professor-mari/workspace/status${query ? `?${query}` : ""}`);
+  const entry = { key, request };
+  sharedWorkspaceStatusRead = entry;
+  queueMicrotask(() => {
+    if (sharedWorkspaceStatusRead === entry) sharedWorkspaceStatusRead = null;
+  });
+  return request;
+}
 
 type HomeProfessorMariChatProps = {
   pageActive?: boolean;
@@ -543,6 +560,8 @@ export function HomeProfessorMariChat({
   const seenReviewIdsRef = useRef<Set<string>>(new Set());
   const reviewsPrimedRef = useRef(false);
   const activeChatIdRef = useRef<string | null>(cachedThread?.chatId ?? null);
+  // The chat the status on screen was polled for (refreshWorkspaceStatus); a switch clears it.
+  const statusPolledForChatRef = useRef<string | null | undefined>(undefined);
   const messagesRef = useRef<Message[]>(messages);
   const messageLoadAbortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -614,6 +633,7 @@ export function HomeProfessorMariChat({
 
   const setActiveChatId = useCallback((id: string) => {
     activeChatIdRef.current = id;
+    statusPolledForChatRef.current = undefined;
     setChatId(id);
   }, []);
 
@@ -944,13 +964,13 @@ export function HomeProfessorMariChat({
   }, [chatHistory, chatHistoryQuery, chatHistorySortMode]);
   const desktopChatWindowOpen = controlledChatWindowOpen ?? internalChatWindowOpen;
   const chatWindowOpen = desktopChatWindowOpen || mobileFocusMode;
-  const setChatWindowOpen = useCallback(
-    (open: boolean) => {
-      setInternalChatWindowOpen(open);
-      onChatWindowOpenChange?.(open);
-    },
-    [onChatWindowOpenChange],
-  );
+  // One identity: the omnibar hands down a new onChatWindowOpenChange on each of its renders, and the close and
+  // open-a-result handlers built on this reach every row of her transcript, so every omnibar render re-rendered
+  // all of her rows (#10139).
+  const setChatWindowOpen = useStableCallback((open: boolean) => {
+    setInternalChatWindowOpen(open);
+    onChatWindowOpenChange?.(open);
+  });
 
   const applyHandoff = useCallback(
     (handoff: ProfessorMariHandoff) => {
@@ -1289,8 +1309,10 @@ export function HomeProfessorMariChat({
       const query = params.toString();
       const writeSeqAtStart = permissionsModeWriteSeqRef.current;
       const pendingSeqAtStart = pendingWriteSeqRef.current;
-      const status = await api.get<MariWorkspaceStatus>(`/professor-mari/workspace/status${query ? `?${query}` : ""}`);
+      const status = await readWorkspaceStatusShared(query, `${writeSeqAtStart}|${pendingSeqAtStart}`);
       if (shouldApply?.() === false || activeChatIdRef.current !== chatIdAtStart) return status;
+      const samePolledChat = statusPolledForChatRef.current === chatIdAtStart;
+      statusPolledForChatRef.current = chatIdAtStart;
       // A mode write that landed while this poll was in flight is newer than
       // the polled value - keep the current mode fields, apply the rest.
       setWorkspaceStatus((current) => {
@@ -1307,9 +1329,20 @@ export function HomeProfessorMariChat({
               }
             : status;
         // The same for the queue: a change made while this poll was in flight is newer than what it read.
-        return current && pendingWriteSeqRef.current !== pendingSeqAtStart
-          ? { ...next, pendingMessages: current.pendingMessages, pendingMessagesChatId: current.pendingMessagesChatId }
-          : next;
+        const applied =
+          current && pendingWriteSeqRef.current !== pendingSeqAtStart
+            ? {
+                ...next,
+                pendingMessages: current.pendingMessages,
+                pendingMessagesChatId: current.pendingMessagesChatId,
+              }
+            : next;
+        // An idle poll of the same chat keeps the object it has and every part that did not change, so a poll that
+        // read nothing new does not re-render every row of her transcript each 15 s (#10139). While a run is active
+        // every poll is a new object: the detached-run recovery below counts them. The first poll after a chat
+        // switch is new throughout, even when it equals the chat before: the review priming below waits for a
+        // review list with a new identity.
+        return applied.active || !samePolledChat ? applied : replaceEqualDeep(current, applied);
       });
       return status;
     },
@@ -1354,6 +1387,7 @@ export function HomeProfessorMariChat({
         await Promise.all([
           qc.invalidateQueries({ queryKey: characterKeys.personas }),
           qc.invalidateQueries({ queryKey: characterKeys.personaDetail(result.resource.id) }),
+          qc.invalidateQueries({ queryKey: characterKeys.detail(result.resource.id) }),
         ]);
       } else if (result.resource.kind === "lorebook") {
         await qc.invalidateQueries({ queryKey: lorebookKeys.all });
@@ -1504,8 +1538,9 @@ export function HomeProfessorMariChat({
   // the reload and the app-wide invalidation for every long local run), and
   // both the fire and the reload's shouldApply are pinned to the armed run id
   // so a new local send cancels the recovery instead of racing it. Deps use
-  // the status OBJECT deliberately: each poll writes a fresh object, and the
-  // observation count must advance on same-value active readings.
+  // the status OBJECT deliberately: each poll writes a fresh object while the
+  // run is active, and the observation count must advance on same-value active
+  // readings.
   const detachedRunArmingRef = useRef<{ observations: number; runId: number } | null>(null);
   useEffect(() => {
     const remoteActive = workspaceStatus?.active === true;
@@ -3917,7 +3952,10 @@ export function HomeProfessorMariChat({
         </div>
       )}
 
-      <AnimatePresence onExitComplete={onChatWindowExitComplete}>
+      {/* presenceAffectsLayout off: by default each render of her window handed its presence a new context value,
+          and that re-rendered every step of every turn's timeline below (#10139), on each keystroke. Nothing
+          under it animates its layout. */}
+      <AnimatePresence onExitComplete={onChatWindowExitComplete} presenceAffectsLayout={false}>
         {chatWindowOpen && (
           <ProfessorMariMobilePortal disabled={embeddedTab}>
             <motion.div

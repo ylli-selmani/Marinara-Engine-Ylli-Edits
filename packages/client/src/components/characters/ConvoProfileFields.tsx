@@ -3,7 +3,7 @@
 // and behavior directive. Shared by the character and persona editors.
 // These fields only affect Conversation mode; they are never read in RP/VN/Game.
 // ──────────────────────────────────────────────
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, RotateCcw, Smile, Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -52,11 +52,13 @@ interface ConvoProfileFieldsProps {
   onAboutMeChange: (value: string) => void;
   behavior: ConvoBehaviorConfig | null | undefined;
   onBehaviorChange: (value: ConvoBehaviorConfig) => void;
-  /** The character's weekly convo schedule, if one has been generated. */
-  schedule?: WeekSchedule;
-  /** Opens the schedule editor. Omit to hide the schedule panel entirely. */
-  onEditSchedule?: () => void;
   generateConvoProfile?: (target: "aboutMe" | "behavior") => Promise<{ text: string } | null>;
+  /**
+   * The card's character-question chips, shown under About me or Behavior while
+   * that field has the caret, like the Card tab's fields. `insert` puts
+   * `{{name}}` at the caret. Omitted for personas and cards without questions.
+   */
+  renderVariableChips?: (insert: (name: string) => void) => ReactNode;
 }
 
 export function ConvoProfileFields({
@@ -71,12 +73,14 @@ export function ConvoProfileFields({
   onAboutMeChange,
   behavior,
   onBehaviorChange,
-  schedule,
-  onEditSchedule,
   generateConvoProfile,
+  renderVariableChips,
 }: ConvoProfileFieldsProps) {
   const { t: localizeUi } = useUiTranslation();
   const aboutMeRef = useRef<HTMLTextAreaElement>(null);
+  const behaviorRef = useRef<HTMLTextAreaElement>(null);
+  // Which field last had the caret, so its chips are the ones on screen.
+  const [chipField, setChipField] = useState<"aboutMe" | "behavior" | null>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [generating, setGenerating] = useState<"aboutMe" | "behavior" | null>(null);
@@ -95,6 +99,7 @@ export function ConvoProfileFields({
   useEffect(() => {
     setRevertTo(null);
     setEmojiOpen(false);
+    setChipField(null);
   }, [entityKey, kind]);
 
   const captureRevert = () => setRevertTo((prev) => (prev === null ? aboutMe : prev));
@@ -127,6 +132,30 @@ export function ConvoProfileFields({
 
   const behaviorInstruction = behavior?.instruction ?? "";
   const behaviorStrategy: ConvoBehaviorInsertionStrategy = behavior?.insertionStrategy ?? "constant_after";
+
+  const insertVariable = (field: "aboutMe" | "behavior", name: string) => {
+    const token = "{{" + name + "}}";
+    const el = field === "aboutMe" ? aboutMeRef.current : behaviorRef.current;
+    const raw = field === "aboutMe" ? aboutMe : behaviorInstruction;
+    // Text boxes report positions with plain line breaks: count in that form, then map back so CRLF stays.
+    const current = raw.replace(/\r\n/g, "\n");
+    const toRaw = (position: number) => {
+      let index = 0;
+      for (let seen = 0; seen < position && index < raw.length; seen++) index += raw.startsWith("\r\n", index) ? 2 : 1;
+      return index;
+    };
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = raw.slice(0, toRaw(start)) + token + raw.slice(toRaw(end));
+    if (field === "aboutMe") changeAboutMe(next);
+    else onBehaviorChange({ instruction: next, insertionStrategy: behaviorStrategy });
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + token.length, start + token.length);
+    });
+  };
+  const chipsFor = (field: "aboutMe" | "behavior") =>
+    renderVariableChips && chipField === field ? renderVariableChips((name) => insertVariable(field, name)) : null;
 
   /** Applies generated text only when the user has not changed the source field. */
   const generateProfile = async (target: "aboutMe" | "behavior") => {
@@ -213,6 +242,7 @@ export function ConvoProfileFields({
           value={aboutMe}
           onChange={changeAboutMe}
           textareaRef={aboutMeRef}
+          onFocus={() => setChipField("aboutMe")}
           placeholder={localizeUi("ui.characters.convoprofilefields.aLineOrTwoAnEmojiAJokeOr")}
           rows={5}
           title={localizeUi("ui.characters.convoprofilefields.aboutMe")}
@@ -236,6 +266,7 @@ export function ConvoProfileFields({
           onSelect={insertEmoji}
           anchorRef={emojiBtnRef}
         />
+        {chipsFor("aboutMe")}
         {revertTo !== null && revertTo !== aboutMe && (
           <button
             type="button"
@@ -278,11 +309,14 @@ export function ConvoProfileFields({
           <MacroTextarea
             value={behaviorInstruction}
             onChange={(value) => onBehaviorChange({ instruction: value, insertionStrategy: behaviorStrategy })}
+            textareaRef={behaviorRef}
+            onFocus={() => setChipField("behavior")}
             placeholder={localizeUi("ui.characters.convoprofilefields.eGKeepRepliesShortAndLowercaseTextsLike")}
             rows={4}
             title={localizeUi("ui.characters.convoprofilefields.convoBehavior")}
             className="w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--secondary)] p-3 text-sm outline-none transition-colors placeholder:text-[var(--muted-foreground)]/40 focus:border-[var(--primary)]/40 focus:ring-1 focus:ring-[var(--primary)]/20"
           />
+          {chipsFor("behavior")}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-[var(--muted-foreground)]">
               {localizeUi("ui.characters.convoprofilefields.insertion")}
@@ -302,29 +336,33 @@ export function ConvoProfileFields({
           </div>
         </div>
       )}
+    </div>
+  );
+}
 
-      {kind === "character" && onEditSchedule && (
-        <div className="mari-editor-panel space-y-3 p-3">
-          <span className="inline-flex items-center gap-1 text-xs font-semibold">
-            <CalendarClock className="h-3.5 w-3.5" />
-            {localizeUi("ui.characters.convoprofilefields.weeklySchedule")}
-            <HelpTooltip
-              wide
-              text={localizeUi("ui.characters.convoprofilefields.thisCharacterSDailyRoutineItDrivesPresenceReply")}
-            />
-          </span>
-          <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">{scheduleSummary(schedule)}</p>
-          <button
-            type="button"
-            onClick={onEditSchedule}
-            className="rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-1.5 text-xs font-medium transition-colors hover:border-[var(--primary)]/40"
-          >
-            {schedule
-              ? localizeUi("ui.characters.convoprofilefields.editSchedule")
-              : localizeUi("ui.chat.chatsettingsdrawer.createSchedule")}
-          </button>
-        </div>
-      )}
+/** The character's weekly Conversation schedule (or the offer to create one), with the button that opens its editor. */
+export function WeeklySchedulePanel({ schedule, onEdit }: { schedule?: WeekSchedule; onEdit: () => void }) {
+  const { t: localizeUi } = useUiTranslation();
+  return (
+    <div className="mari-editor-card">
+      <span className="mari-editor-label inline-flex items-center gap-1">
+        <CalendarClock className="h-3.5 w-3.5" />
+        {localizeUi("ui.characters.convoprofilefields.weeklySchedule")}
+        <HelpTooltip
+          wide
+          text={localizeUi("ui.characters.convoprofilefields.thisCharacterSDailyRoutineItDrivesPresenceReply")}
+        />
+      </span>
+      <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">{scheduleSummary(schedule)}</p>
+      <button
+        type="button"
+        onClick={onEdit}
+        className="self-start rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-1.5 text-xs font-medium transition-colors hover:border-[var(--primary)]/40"
+      >
+        {schedule
+          ? localizeUi("ui.characters.convoprofilefields.editSchedule")
+          : localizeUi("ui.chat.chatsettingsdrawer.createSchedule")}
+      </button>
     </div>
   );
 }

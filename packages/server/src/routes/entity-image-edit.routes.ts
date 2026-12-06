@@ -23,14 +23,19 @@ import { createPersonaGalleryStorage } from "../services/storage/persona-gallery
 import { createGalleryStorage } from "../services/storage/gallery.storage.js";
 import { createConnectionsStorage } from "../services/storage/connections.storage.js";
 import { resolveStoredGalleryFile, withGalleryFileLifecycleLock } from "../services/image/gallery-file-lifecycle.js";
-import { generateImage, NovelAiEditInputError, readNovelAiPngSeed } from "../services/image/image-generation.js";
+import {
+  generateImage,
+  ImageFileOutputRequiredError,
+  NovelAiEditInputError,
+  readNovelAiPngSeed,
+} from "../services/image/image-generation.js";
 import {
   resolveConnectionImageDefaults,
   resolveConnectionImageQuality,
 } from "../services/image/image-generation-defaults.js";
 import { loadImageGenerationUserSettings } from "../services/image/image-generation-settings.js";
 import { resolveImageConnectionFallback } from "../services/generation/media-connection-fallback.js";
-import { readRecordedReferenceImages } from "../services/image/illustrator-references.js";
+import { readRecordedReferenceImages, recordedWardrobePathsFor } from "../services/image/illustrator-references.js";
 import { imageConnectionTakesEntryPictures } from "../services/image/writer-reference-pictures.js";
 import {
   readSpatialLocationReferenceImageById,
@@ -89,9 +94,11 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
 
   for (const kind of ["character", "persona"] as const) {
     const prefix = kind === "character" ? "/:id" : "/personas/:id";
-    const folder = kind === "character" ? "characters" : "personas";
     const gallery = kind === "character" ? characterGallery : personaGallery;
     const owner = (id: string) => (kind === "character" ? characters.getById(id) : characters.getPersona(id));
+    // The card's library, not the route, picks the folder: a card moved between libraries keeps one gallery (#10015).
+    const folderOf = async (id: string) =>
+      (await characters.getById(id))?.library === "persona" ? "personas" : "characters";
     const owns = (image: Awaited<ReturnType<typeof gallery.getById>>, id: string) =>
       !!image && ("characterId" in image ? image.characterId === id : image.personaId === id);
     const present = async (image: NonNullable<Awaited<ReturnType<typeof gallery.getById>>>, id: string) => ({
@@ -111,6 +118,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
     app.post<{ Params: { id: string } }>(`${prefix}/avatar/edit-source`, rateLimit, async (req, reply) => {
       const entity = await owner(req.params.id);
       if (!entity) return reply.status(404).send({ error: "Image owner not found" });
+      const folder = await folderOf(entity.id);
       const dir = entityGalleryDirectory(folder, entity.id);
       const filename = /^\/api\/avatars\/file\/([A-Za-z0-9_.-]+)(?:\?.*)?$/.exec(entity.avatarPath ?? "")?.[1];
       if (!filename || filename === "." || filename === "..") {
@@ -216,6 +224,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
         const entity = await owner(req.params.id);
         const original = await gallery.getById(req.params.imageId);
         if (!entity || !owns(original, entity.id)) return reply.status(404).send({ error: "Gallery image not found" });
+        const folder = await folderOf(entity.id);
         const dir = entityGalleryDirectory(folder, entity.id);
         const input = regenerateGalleryImageSchema.parse(req.body);
         const record = parseChatImageGenerationRecord(await resolveEntityImageGeneration(app.db, original!));
@@ -256,8 +265,8 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
         const captionError = galleryCaptionLimitError(resolveGalleryCaptionLimit(target), characterPrompts.length);
         if (captionError) return reply.status(400).send({ error: captionError });
         const settings = await loadImageGenerationUserSettings(app.db);
-        const width = original!.width ?? settings.illustration.width;
-        const height = original!.height ?? settings.illustration.height;
+        const width = record?.requestSize?.width ?? original!.width ?? settings.illustration.width;
+        const height = record?.requestSize?.height ?? original!.height ?? settings.illustration.height;
         const negativePrompt = input.negativePrompt ?? record?.negativePrompt ?? "";
         const recordedLocation = record?.references.locationImageId;
         const locationRow =
@@ -271,9 +280,14 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
               })
             : null;
         // Sent and recorded only on a connection that takes entry pictures, so the record names what was sent (#9698).
-        const lorebookImagePaths = imageConnectionTakesEntryPictures(connection)
-          ? record?.references.lorebookImagePaths
-          : undefined;
+        const takesEntryPictures = imageConnectionTakesEntryPictures(connection);
+        const lorebookImagePaths = takesEntryPictures ? record?.references.lorebookImagePaths : undefined;
+        // Form pictures stand in for their owners on any connection; outfit extras only where extras are taken.
+        const wardrobeImagePaths = recordedWardrobePathsFor(
+          record?.references.wardrobeImagePaths,
+          record?.references.wardrobeReplacedIds,
+          takesEntryPictures,
+        );
         const references =
           !input.editMode && record
             ? await readRecordedReferenceImages({
@@ -281,6 +295,8 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
                 personaId: record.references.personaId,
                 personaSource: record.references.personaSource,
                 lorebookImagePaths,
+                wardrobeImagePaths,
+                wardrobeReplacedIds: record.references.wardrobeReplacedIds,
                 charactersStore: characters,
                 characterGallery,
                 personaGallery,
@@ -339,8 +355,8 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
             prompt: generated.effectivePrompt ?? input.prompt,
             provider: generated.effectiveConnection?.provider ?? connection.provider,
             model: generated.effectiveConnection?.model || imageModel || "unknown",
-            width: generated.width ?? width,
-            height: generated.height ?? height,
+            width: generated.width,
+            height: generated.height,
             // Named stickers and emoji must keep the original mapping until explicitly relabeled.
             ...("error" in tag || tag.patch.customKind === "sticker" || tag.patch.customKind === "emoji"
               ? {}
@@ -349,6 +365,7 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
               prompt: input.prompt,
               negativePrompt,
               characterPrompts,
+              requestSize: generated.requestSize ?? { width, height },
               connectionId: generated.effectiveConnection?.connectionId ?? connection.id,
               seed: generated.seed,
               ...(input.editMode
@@ -359,6 +376,8 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
                     referencePersonaSource: record?.references.personaSource,
                     locationImageId: record?.references.locationImageId,
                     lorebookImagePaths,
+                    wardrobeImagePaths,
+                    wardrobeReplacedIds: record?.references.wardrobeReplacedIds,
                   }),
             }),
           };
@@ -372,6 +391,12 @@ export async function entityImageEditRoutes(app: FastifyInstance) {
         } catch (error) {
           if (savedPath) await unlink(savedPath).catch(() => undefined);
           if (error instanceof NovelAiEditInputError) return reply.status(400).send({ error: error.message });
+          if (error instanceof ImageFileOutputRequiredError) {
+            return reply.status(400).send({
+              code: error.code,
+              error: "Regenerate native Gemini 4K images from the original chat gallery, or generate a new 2K image.",
+            });
+          }
           logger.warn(error, "Entity image regeneration failed for %s %s", kind, entity.id);
           return reply
             .status(502)

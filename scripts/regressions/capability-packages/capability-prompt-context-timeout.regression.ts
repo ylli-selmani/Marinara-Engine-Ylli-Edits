@@ -1,5 +1,5 @@
 /**
- * Capability API 1.839: a prompt-context contributor may ask for a longer deadline (for one model call over its
+ * Capability API 1.849: a prompt-context contributor may ask for a longer deadline (for one model call over its
  * retrieval candidates), clamped between the 2 s default and 5 s. One that asks for nothing keeps 2 s.
  */
 import assert from "node:assert/strict";

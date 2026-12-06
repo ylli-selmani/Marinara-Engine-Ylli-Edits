@@ -1,4 +1,5 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
+import { useAsideOpener } from "../../hooks/use-panel-aside";
 import { useLibraryOrder } from "../../hooks/use-library-order";
 // ──────────────────────────────────────────────
 // Panel: Characters (overhauled — search, folders, avatars)
@@ -63,6 +64,7 @@ import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { LibraryToolbar } from "../ui/LibraryToolbar";
 import { PanelListSkeleton } from "../ui/PanelStates";
 import { PanelVirtualList } from "./PanelVirtualList";
+import { usePanelListColumns } from "../layout/panel-layout";
 import { clearActiveChatResourceDrag, writeChatResourceDragPayload } from "../../lib/chat-resource-drag";
 import { ChatResourceActionButton } from "../chat/ChatResourceActionButton";
 import { CharacterBulkTagsModal } from "../characters/CharacterBulkTagsModal";
@@ -175,6 +177,8 @@ function usePanelMobileOverlay() {
 }
 
 export function CharactersPanel() {
+  // #10024: a wide floating window lays the rows out in columns.
+  const listColumns = usePanelListColumns();
   const manualOrder = useLibraryOrder("character");
   const { active: manualOrderActive, orderItems: orderLibraryItems } = manualOrder;
   const folderDrag = useLibraryFolderDrag("character");
@@ -188,7 +192,10 @@ export function CharactersPanel() {
   const updateGroup = useUpdateGroup();
   const deleteGroup = useDeleteGroup();
   const openModal = useUIStore((s) => s.openModal);
-  const openCharacterDetail = useUIStore((s) => s.openCharacterDetail);
+  const openCharacterDetail = useAsideOpener(
+    "characters",
+    useUIStore((s) => s.openCharacterDetail),
+  );
   const openCharacterLibrary = useUIStore((s) => s.openCharacterLibrary);
   const openBotBrowser = useUIStore((s) => s.openBotBrowser);
   const sort = useUIStore((s) => s.characterLibrarySort);
@@ -863,7 +870,7 @@ export function CharactersPanel() {
         create={{
           label: localizeUi("ui.panels.characterspanel.createCharacter"),
           title: localizeUi("ui.lorebooks.lorebookassignmentsection.new"),
-          onClick: () => openModal("create-character"),
+          onClick: () => openModal("create-character", { stepAside: true }),
         }}
         importAction={{
           label: localizeUi("ui.panels.characterspanel.importCharacters"),
@@ -1138,6 +1145,7 @@ export function CharactersPanel() {
                     </div>
                   )}
                 <PanelVirtualList
+                  columns={listColumns}
                   listKey={`characters:folder:${group.id}`}
                   count={renderableMemberIds.length}
                   getItemKey={(index) => renderableMemberIds[index]!}
@@ -1517,6 +1525,7 @@ export function CharactersPanel() {
       )}
 
       <PanelVirtualList
+        columns={listColumns}
         listKey="characters:root"
         count={visibleRootCharacters.length}
         getItemKey={(index) => visibleRootCharacters[index]!.id}
@@ -1606,7 +1615,7 @@ export function CharactersPanel() {
                 clearActiveChatResourceDrag();
               }}
               className={cn(
-                "group flex w-full min-h-[4.5rem] shrink-0 touch-pan-y cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-xl p-2 transition-[color,background-color,box-shadow,opacity] hover:bg-[var(--sidebar-accent)] max-md:min-h-16",
+                "group relative flex w-full min-h-[4.5rem] shrink-0 touch-pan-y cursor-grab active:cursor-grabbing items-center gap-2.5 rounded-xl p-2 transition-[color,background-color,box-shadow,opacity] hover:bg-[var(--sidebar-accent)] max-md:min-h-16",
                 selectionMode &&
                   isBulkSelected &&
                   "bg-[var(--marinara-chat-chrome-highlight-bg)] ring-1 ring-[var(--marinara-chat-chrome-button-border-active)]",

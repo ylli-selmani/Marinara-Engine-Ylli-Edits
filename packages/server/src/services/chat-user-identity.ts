@@ -1,10 +1,25 @@
 import {
+  activeWardrobeOutfitTags,
+  activeWardrobeReferenceImages,
+  type WardrobeReferenceImages,
+  activeWardrobeSpriteLink,
+  wardrobeLinkedSpriteFolderIds,
+  type WardrobeSpriteLink,
+  activeWardrobeOutfitText,
+  currentWardrobeLines,
+  wardrobeTriggerCandidates,
+  type WardrobeTriggerCandidate,
   characterDataSchema,
   normalizeAvatarCrop,
+  normalizeNameAliases,
+  personaStatsFromCard,
+  readCardFields,
   readImageAppearanceOverride,
-  resolveChatPersonaCandidate,
+  readImageNegativeTags,
+  chatPlayerCardId,
   withoutUnreadableOnboarding,
 } from "@marinara-engine/shared";
+import { cardPromptText } from "./prompt/card-text.js";
 import type { createCharactersStorage } from "./storage/characters.storage.js";
 
 type CharactersStorage = ReturnType<typeof createCharactersStorage>;
@@ -21,6 +36,11 @@ export type ChatUserIdentity = {
   scenario: string;
   backstory: string;
   appearance: string;
+  outfit: string;
+  /** The `<current_wardrobe>` lines of what this chat has the user wear (#10097). */
+  currentWardrobe: string[];
+  /** The user's outfits with keyword tags (#10176), for `<current_wardrobe>` hints. */
+  wardrobeTriggers: WardrobeTriggerCandidate[];
   /** Public Face text for macros only; never part of the user's own card. */
   publicFace: string;
   /**
@@ -29,6 +49,18 @@ export type ChatUserIdentity = {
    * Callers must not use this for narrator/roleplay prompt text.
    */
   imageAppearanceOverride: string;
+  /** The worn outfit's segment inside the image tags, labelled for the prompt writer only (#10061). */
+  wardrobeOutfitTags: { name: string; tags: string } | null;
+  /** The sprite folder the worn Form or Outfit links (#10076); the Expression Engine picks from it first, only from it for a Form. */
+  wardrobeSpriteLink: WardrobeSpriteLink | null;
+  /** Pictures of the worn Form and Outfit (#10096), for image references. */
+  wardrobeReferenceImages: WardrobeReferenceImages[];
+  /** Every sprite folder the wardrobe links, worn or not (#10095): unworn ones stay out of a plain roll. */
+  wardrobeSpriteFolderIds: string[];
+  /** Other names (`nameAliases`); a named illustrate cast picks the user by them too. */
+  nameAliases?: string[];
+  /** Negative image tags (#10009) under the same checkmark; empty when off or unset. IMAGE path only. */
+  imageNegativeTags: string;
   avatarPath: string | null;
   avatarCrop: unknown;
   nameColor: string | null;
@@ -42,10 +74,39 @@ export type ChatUserIdentity = {
   useCharacterSheetAsReference: boolean;
 };
 
+/**
+ * The persona's prompt fields for macros and wardrobe lines, from the chat's resolved identity. One builder for every
+ * route, so Peek Prompt, dry run and generation can't drift apart (#10239).
+ */
+export function personaPromptFields(identity: ChatUserIdentity, options: { includeWardrobe?: boolean } = {}) {
+  const includeWardrobe = options.includeWardrobe !== false;
+  return {
+    phoneticName: identity.phoneticName,
+    example: cardPromptText(identity.mesExample),
+    personality: cardPromptText(identity.personality),
+    scenario: cardPromptText(identity.scenario),
+    backstory: cardPromptText(identity.backstory),
+    appearance: cardPromptText(identity.appearance),
+    publicFace: cardPromptText(identity.publicFace),
+    outfit: identity.outfit,
+    currentWardrobe: includeWardrobe ? identity.currentWardrobe.join("\n") : "",
+    wardrobeTriggers: includeWardrobe ? JSON.stringify(identity.wardrobeTriggers) : "",
+  };
+}
+
 function stringValue(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+type PersonaCardRow = NonNullable<Awaited<ReturnType<CharactersStorage["getPersona"]>>>;
+type CardRow = NonNullable<Awaited<ReturnType<CharactersStorage["getById"]>>>;
+
+/**
+ * The chat's player, read from its card (#10015, D5). One id names it (`chatPlayerCardId`), and the card's library
+ * decides how it reads: a Personas card as a persona, a Characters card as a played character. A card moved to the
+ * other library keeps its id in the chat and reads as its new library. A missing card means no player, never a
+ * global persona.
+ */
 export async function resolveChatUserIdentity(
   storage: CharactersStorage,
   chat: {
@@ -54,95 +115,100 @@ export async function resolveChatUserIdentity(
     personaCharacterId?: string | null;
     mode?: string | null;
   },
-  // Optional preloaded persona list so hot paths that already listed personas
-  // do not repeat the lookup. [PR #5583]
-  preloadedPersonas?: Awaited<ReturnType<CharactersStorage["listPersonas"]>>,
 ): Promise<ChatUserIdentity | null> {
-  if (chat.personaCharacterId) {
-    const row = await storage.getById(chat.personaCharacterId, chat.id);
-    if (!row) return null;
-    let rawData: unknown = row.data;
-    if (typeof rawData === "string") {
-      try {
-        rawData = JSON.parse(rawData);
-      } catch {
-        return null;
-      }
-    }
-    const parsed = characterDataSchema.safeParse(withoutUnreadableOnboarding(rawData));
-    if (!parsed.success) return null;
-    const data = parsed.data;
-    const extensions = data.extensions ?? {};
-    return {
-      source: "character",
-      id: row.id,
-      name: data.name,
-      phoneticName: stringValue(extensions.phoneticName),
-      description: data.description,
-      mesExample: data.mes_example,
-      personality: data.personality,
-      scenario: data.scenario,
-      backstory: stringValue(extensions.backstory),
-      appearance: stringValue(extensions.appearance),
-      publicFace: stringValue(extensions.publicFace),
-      imageAppearanceOverride: readImageAppearanceOverride(extensions, null) ?? "",
-      avatarPath: row.avatarPath ?? null,
-      avatarCrop: normalizeAvatarCrop(extensions.avatarCrop),
-      nameColor: stringValue(extensions.nameColor) || null,
-      dialogueColor: stringValue(extensions.dialogueColor) || null,
-      boxColor: stringValue(extensions.boxColor) || null,
-      personaStats: extensions.rpgStats ? { enabled: true, bars: [], rpgStats: extensions.rpgStats } : undefined,
-      tags: Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === "string") : [],
-      aboutMe: stringValue(extensions.aboutMe),
-      convoDisplayName: stringValue(extensions.convoDisplayName),
-      characterSheetImageId: stringValue(extensions.characterSheetImageId) || null,
-      useCharacterSheetAsReference:
-        extensions.useCharacterSheetAsReference === true || extensions.useCharacterSheetAsReference === "true",
-    };
-  }
+  const playerId = chatPlayerCardId(chat);
+  if (!playerId) return null;
+  const card = await storage.getById(playerId, chat.id);
+  if (!card) return null;
+  if (card.library !== "persona") return characterIdentity(card);
+  const persona = await storage.getPersona(playerId, chat.id);
+  return persona ? personaIdentity(persona) : null;
+}
 
-  if (!chat.personaId) return null;
-  const persona = chat.id
-    ? await storage.getPersona(chat.personaId, chat.id)
-    : resolveChatPersonaCandidate(preloadedPersonas ?? (await storage.listPersonas()), chat.personaId);
-  if (!persona) return null;
+function characterIdentity(row: CardRow): ChatUserIdentity | null {
+  let rawData: unknown = row.data;
+  if (typeof rawData === "string") {
+    try {
+      rawData = JSON.parse(rawData);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = characterDataSchema.safeParse(withoutUnreadableOnboarding(rawData));
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  const extensions = data.extensions ?? {};
+  return {
+    source: "character",
+    id: row.id,
+    name: data.name,
+    phoneticName: stringValue(extensions.phoneticName),
+    description: data.description,
+    mesExample: data.mes_example,
+    personality: data.personality,
+    scenario: data.scenario,
+    backstory: stringValue(extensions.backstory),
+    appearance: stringValue(extensions.appearance),
+    outfit: activeWardrobeOutfitText(data),
+    currentWardrobe: currentWardrobeLines(data.name, data),
+    wardrobeTriggers: wardrobeTriggerCandidates(data),
+    publicFace: stringValue(extensions.publicFace),
+    imageAppearanceOverride: readImageAppearanceOverride(extensions, null) ?? "",
+    wardrobeOutfitTags: activeWardrobeOutfitTags(data),
+    wardrobeSpriteLink: activeWardrobeSpriteLink(data),
+    wardrobeReferenceImages: activeWardrobeReferenceImages(data),
+    wardrobeSpriteFolderIds: wardrobeLinkedSpriteFolderIds(data),
+    nameAliases: normalizeNameAliases(extensions.nameAliases),
+    imageNegativeTags: readImageNegativeTags(extensions) ?? "",
+    avatarPath: row.avatarPath ?? null,
+    avatarCrop: normalizeAvatarCrop(extensions.avatarCrop),
+    nameColor: stringValue(extensions.nameColor) || null,
+    dialogueColor: stringValue(extensions.dialogueColor) || null,
+    boxColor: stringValue(extensions.boxColor) || null,
+    personaStats: extensions.rpgStats ? { enabled: true, bars: [], rpgStats: extensions.rpgStats } : undefined,
+    tags: Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === "string") : [],
+    aboutMe: stringValue(extensions.aboutMe),
+    convoDisplayName: stringValue(extensions.convoDisplayName),
+    characterSheetImageId: stringValue(extensions.characterSheetImageId) || null,
+    useCharacterSheetAsReference:
+      extensions.useCharacterSheetAsReference === true || extensions.useCharacterSheetAsReference === "true",
+  };
+}
+
+function personaIdentity(persona: PersonaCardRow): ChatUserIdentity {
+  const fields = readCardFields(persona.data);
   return {
     source: "persona",
     id: persona.id,
-    name: persona.name,
-    phoneticName: persona.phoneticName ?? "",
-    description: persona.description ?? "",
-    mesExample: persona.mes_example ?? "",
-    personality: persona.personality ?? "",
-    scenario: persona.scenario ?? "",
-    backstory: persona.backstory ?? "",
-    appearance: persona.appearance ?? "",
-    publicFace: persona.publicFace ?? "",
-    // Personas store the override as TOP-LEVEL fields (no extensions bag), so
-    // the helper is fed an object literal (#7053, task-7).
-    //
-    // `listPersonas()` returns RAW storage rows, not projected Personas, so the
-    // flag is the table's text convention here — coerce it exactly as
-    // `projectPersona` does. The helper's strict `=== true` would otherwise
-    // treat a stored "true" as disabled and silently drop the override.
-    imageAppearanceOverride:
-      readImageAppearanceOverride(
-        {
-          imageAppearanceEnabled: persona.imageAppearanceEnabled === "true",
-          imageAppearance: persona.imageAppearance,
-        },
-        null,
-      ) ?? "",
+    name: fields.name,
+    phoneticName: fields.phoneticName,
+    description: fields.description,
+    mesExample: fields.mesExample,
+    personality: fields.personality,
+    scenario: fields.scenario,
+    backstory: fields.backstory,
+    appearance: fields.appearance,
+    outfit: activeWardrobeOutfitText(persona.data),
+    currentWardrobe: currentWardrobeLines(fields.name, persona.data),
+    wardrobeTriggers: wardrobeTriggerCandidates(persona.data),
+    publicFace: fields.publicFace,
+    imageAppearanceOverride: fields.imageAppearanceOverride,
+    wardrobeOutfitTags: activeWardrobeOutfitTags(persona.data),
+    wardrobeSpriteLink: activeWardrobeSpriteLink(persona.data),
+    wardrobeReferenceImages: activeWardrobeReferenceImages(persona.data),
+    wardrobeSpriteFolderIds: wardrobeLinkedSpriteFolderIds(persona.data),
+    nameAliases: fields.nameAliases,
+    imageNegativeTags: fields.activeImageNegativeTags,
     avatarPath: persona.avatarPath ?? null,
-    avatarCrop: normalizeAvatarCrop(persona.avatarCrop),
-    nameColor: persona.nameColor ?? null,
-    dialogueColor: persona.dialogueColor ?? null,
-    boxColor: persona.boxColor ?? null,
-    personaStats: persona.personaStats,
-    tags: Array.isArray(persona.tags) ? persona.tags : [],
-    aboutMe: persona.aboutMe ?? "",
-    convoDisplayName: persona.convoDisplayName ?? "",
-    characterSheetImageId: persona.characterSheetImageId ?? null,
-    useCharacterSheetAsReference: persona.useCharacterSheetAsReference === "true",
+    avatarCrop: fields.avatarCrop,
+    nameColor: fields.nameColor,
+    dialogueColor: fields.dialogueColor,
+    boxColor: fields.boxColor,
+    personaStats: personaStatsFromCard(persona.data),
+    tags: fields.tags,
+    aboutMe: fields.aboutMe,
+    convoDisplayName: fields.convoDisplayName,
+    characterSheetImageId: fields.characterSheetImageId,
+    useCharacterSheetAsReference: fields.useCharacterSheetAsReference,
   };
 }

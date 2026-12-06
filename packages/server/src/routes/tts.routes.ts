@@ -32,6 +32,10 @@ import {
   TTS_SOURCE_DEFAULTS,
   TTS_SOURCES,
   BUILTIN_TTS_DEFAULT_VOICE,
+  ttsSourceOfConnectionId,
+  ttsSourceProfileOf,
+  ttsSourceSpeaksOnItsOwn,
+  type RoleplaySoundSource,
 } from "@marinara-engine/shared";
 import { createAppSettingsStorage } from "../services/storage/app-settings.storage.js";
 import { builtinTtsService } from "../services/sidecar/builtin-tts.service.js";
@@ -48,6 +52,7 @@ export {
   resolveTTSAudioResponseContentType,
 } from "../services/audio/audio-content-type.js";
 import { logger, logDebugOverride } from "../lib/logger.js";
+import { logRateLimited } from "../lib/log-rate-limit.js";
 import { isRefusedFetch } from "../services/decision/system-one.client.js";
 import { createLLMProvider } from "../services/llm/provider-registry.js";
 import { resolveBaseUrl } from "../services/generation/connection-base-url.js";
@@ -56,6 +61,7 @@ import { clampGenerationMaxOutputTokens } from "../services/generation/output-to
 import { withAlwaysOnThinkingHeadroom } from "../services/generation/agent-generation-parameters.js";
 
 import { AudioGenerationConfigurationError, generateAudioAsset } from "../services/audio/generative-audio.service.js";
+import { findLibraryAsset } from "../services/game/asset-meaning-match.service.js";
 
 // OpenAI built-in voices used as fallback when the provider has no /audio/voices endpoint
 const OPENAI_FALLBACK_VOICES = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
@@ -146,6 +152,8 @@ const speakSchema = z.object({
   voice: z.string().max(TTS_VOICE_MAX_LENGTH).optional(),
   /** Optional audio-connection override (#5146); absent = default/legacy resolution. */
   audioConnectionId: z.string().optional(),
+  /** A line read by the separate narrator voice, which goes to the narrator's own source when one is set (#9970). */
+  narrator: z.boolean().optional(),
 });
 
 const roleplaySpeakerExtractorSchema = z.object({
@@ -205,6 +213,35 @@ export async function generateRoleplaySoundEffect(
   signal?: AbortSignal,
 ) {
   return generateAudioAsset(db, { kind: "sfx", prompt, audioConnectionId: connectionId, debugMode, signal });
+}
+
+/**
+ * The clip for a Roleplay [sound] cue: a Game Assets sound effect found as Game Mode finds one (bundled, uploaded or
+ * generated earlier), else a generated clip when the chat allows generation. Null when the library has none and the
+ * chat uses the library only.
+ */
+export async function resolveRoleplaySoundCue(
+  db: DB,
+  description: string,
+  options: {
+    source: RoleplaySoundSource;
+    connectionId: string | null;
+    debugMode: boolean;
+    signal?: AbortSignal;
+  },
+): Promise<{ path: string; library: boolean } | null> {
+  const library = await findLibraryAsset(db, description, "sfx", { signal: options.signal });
+  options.signal?.throwIfAborted();
+  if (library) return { path: library.path, library: true };
+  if (options.source === "library") return null;
+  const generated = await generateRoleplaySoundEffect(
+    db,
+    description,
+    options.connectionId,
+    options.debugMode,
+    options.signal,
+  );
+  return { path: generated.path, library: false };
 }
 
 // ── Helpers ─────────────────────────────────────
@@ -480,6 +517,26 @@ export async function resolveAudioConfig(
   requestedConnectionId?: string | null,
 ): Promise<ResolvedAudioConfig> {
   const cfg = await loadConfig(storage);
+  // A source on this device (`tts-source:`) has no connection row and speaks with its own settings. One that cannot
+  // speak now, such as the built-in model with nothing downloaded or a source with no key left, is unavailable.
+  const ownSource = ttsSourceOfConnectionId(requestedConnectionId);
+  if (ownSource) {
+    if (!ttsSourceSpeaksOnItsOwn(cfg, ownSource, builtinTtsService.isDownloaded())) {
+      return { ...cfg, apiKey: "", connectionUnavailable: true };
+    }
+    const profile = ttsSourceProfileOf(cfg, ownSource);
+    return {
+      ...cfg,
+      ...profile,
+      enabled: true,
+      source: ownSource,
+      // A profile's key is stored encrypted; the card's own source's key was decrypted above.
+      apiKey: profile === cfg ? cfg.apiKey : decryptApiKey(profile?.apiKey ?? ""),
+      baseUrl: profile?.baseUrl || TTS_SOURCE_DEFAULTS[ownSource].baseUrl,
+      model: profile?.model || TTS_SOURCE_DEFAULTS[ownSource].model,
+      voice: profile?.voice ?? "",
+    };
+  }
   const chosenConnectionId = cfg.connectionId.trim();
   let row = null;
   let explicitlyRequested = false;
@@ -549,6 +606,32 @@ export async function resolveAudioConfig(
     voice: row.audioVoice || profile?.voice || "",
     model: row.model || profile?.model || TTS_SOURCE_DEFAULTS[source].model,
   };
+}
+
+/**
+ * The narrator's own source (#9970), resolved, or null while narration reads with the main source: none is set, the
+ * separate narrator voice is off, the chosen source is gone, or it is ElevenLabs with no voice to read with.
+ */
+async function resolveNarratorSource(
+  storage: ReturnType<typeof createAppSettingsStorage>,
+  connections: ReturnType<typeof createConnectionsStorage>,
+  config: TTSConfig,
+): Promise<ResolvedAudioConfig | null> {
+  const id = config.narratorVoiceEnabled ? config.narratorSource.trim() : "";
+  if (!id) return null;
+  // resolveAudioConfig answers a missing row with another connection, so a deleted narrator row stops here.
+  const exists = !!ttsSourceOfConnectionId(id) || (await connections.getById(id))?.provider === "audio";
+  const narrator = exists ? await resolveAudioConfig(storage, connections, id) : null;
+  const voiced = narrator?.source !== "elevenlabs" || !!(config.narratorSourceVoice || narrator.voice);
+  if (narrator && !narrator.connectionUnavailable && voiced) return narrator;
+  // Every narration line asks again, so this is reported once a minute, not once a line.
+  logRateLimited(
+    "warn",
+    `tts-narrator-source:${id}`,
+    { connectionId: id },
+    "The narrator's voice source is missing, unavailable or has no voice; narrating with the main source",
+  );
+  return null;
 }
 
 /** The TTS card's Audio connection for display: its adapter, address and model, never its key. */
@@ -682,8 +765,12 @@ export function ttsRunsLocally(cfg: Pick<TTSConfig, "source" | "baseUrl">): bool
   return cfg.source === "builtin" || cfg.source === "pockettts" || isLocalInferenceBaseUrl(configuredBaseUrl(cfg));
 }
 
+/**
+ * Whether speech and the voice list may reach this machine or the local network. PocketTTS and OpenAI-compatible
+ * servers (Kokoro, AllTalk: the Own speech server) may without TTS_LOCAL_URLS_ENABLED (#10193); others need the flag.
+ */
 function allowLocalTtsUrl(cfg: TTSConfig) {
-  return cfg.source === "pockettts" || isTtsLocalUrlsEnabled();
+  return cfg.source === "pockettts" || cfg.source === "openai" || isTtsLocalUrlsEnabled();
 }
 
 function elevenLabsApiRoot(baseUrl: string) {
@@ -706,6 +793,21 @@ function nanoGptApiRoot(baseUrl: string) {
 function nanoGptV1BaseUrl(baseUrl: string) {
   const root = nanoGptApiRoot(baseUrl);
   return root.endsWith("/v1") ? root : `${root}/v1`;
+}
+
+/**
+ * A request URL on an OpenAI-compatible voice server (#10193). Its address may be the API root (`…/v1`) or the whole
+ * `/audio/speech` endpoint: that ending comes off, `path` goes on, and the query string stays. So `/audio/speech`
+ * gives a whole endpoint back as typed, and the voice and model lists ask the same server.
+ */
+export function openAiVoiceUrl(address: string, path: string): string {
+  const queryAt = address.search(/[?#]/u);
+  const root = queryAt < 0 ? address : address.slice(0, queryAt);
+  const query = queryAt < 0 ? "" : address.slice(queryAt);
+  // A loop, not /\/+$/: that regex backtracks quadratically on a long run of slashes (CodeQL js/polynomial-redos).
+  let end = root.length;
+  while (end > 0 && root.charCodeAt(end - 1) === 47) end--;
+  return `${root.slice(0, end).replace(/\/audio\/speech$/iu, "")}${path}${query}`;
 }
 
 function pocketTtsV1BaseUrl(baseUrl: string) {
@@ -1226,7 +1328,7 @@ async function fetchProviderVoices(cfg: TTSConfig): Promise<TTSVoicesResponse> {
     return voices.length > 0 ? responseFromVoiceOptions(cfg.source, voices, true) : fallbackVoices(cfg.source);
   }
 
-  const res = await safeFetch(`${base}/audio/voices`, {
+  const res = await safeFetch(openAiVoiceUrl(base, "/audio/voices"), {
     headers: openAiHeaders(cfg.apiKey),
     signal: AbortSignal.timeout(10_000),
     policy: {
@@ -1269,8 +1371,19 @@ export async function ttsRoutes(app: FastifyInstance) {
     const cfg = parseStoredConfig(raw);
     // With an Audio connection chosen, every reader sees the adapter, address and model it speaks with.
     const identity = await readChosenConnectionIdentity(connections, cfg.connectionId.trim());
+    // Readers key the narrator's clips by its source's identity, and leave narration to the main source without one.
+    const narrator = await resolveNarratorSource(storage, connections, cfg);
     const view = { ...maskTTSConfigForResponse(cfg), ...identity };
-    return { ...view, local: ttsRunsLocally(view) } satisfies TTSConfigResponse;
+    return {
+      ...view,
+      local: ttsRunsLocally(view),
+      narratorSourceIdentity: narrator && {
+        source: narrator.source,
+        baseUrl: narrator.baseUrl,
+        model: narrator.model,
+        voice: narrator.voice,
+      },
+    } satisfies TTSConfigResponse;
   });
 
   /**
@@ -1536,13 +1649,17 @@ export async function ttsRoutes(app: FastifyInstance) {
    * Proxies a TTS request to the configured provider and streams the audio back.
    */
   app.post("/speak", async (req, reply) => {
-    const { text, speaker, tone, voice, audioConnectionId } = speakSchema.parse(req.body);
+    const { text, speaker, tone, voice, audioConnectionId, narrator } = speakSchema.parse(req.body);
 
-    const cfg = await resolveAudioConfig(storage, connections, audioConnectionId);
+    const mainCfg = await resolveAudioConfig(storage, connections, audioConnectionId);
 
-    if (!cfg.enabled) {
+    if (!mainCfg.enabled) {
       return reply.status(400).send({ error: "TTS is not enabled" });
     }
+
+    // Narration goes to the narrator's own source with its own voice; without one it reads as before.
+    const narratorCfg = narrator ? await resolveNarratorSource(storage, connections, mainCfg) : null;
+    const cfg = narratorCfg ?? mainCfg;
 
     if (cfg.connectionUnavailable) {
       return reply.status(409).send({ error: TTS_CONNECTION_UNAVAILABLE });
@@ -1556,7 +1673,7 @@ export async function ttsRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: "xAI API key is not configured" });
     }
 
-    const requestVoice = resolveTTSRequestVoice(cfg.voice, voice);
+    const requestVoice = resolveTTSRequestVoice(cfg.voice, narratorCfg ? mainCfg.narratorSourceVoice : voice);
 
     // The built-in voice model runs inside Marinara: no address, key or request to a server.
     if (cfg.source === "builtin") {
@@ -1619,7 +1736,7 @@ export async function ttsRoutes(app: FastifyInstance) {
           ? `${base}/tts`
           : cfg.source === "elevenlabs"
             ? `${elevenLabsApiRoot(base)}/v1/text-to-speech/${encodeURIComponent(requestVoice)}?output_format=mp3_44100_128`
-            : `${base}/audio/speech`;
+            : openAiVoiceUrl(base, "/audio/speech");
     const providerText =
       cfg.source === "elevenlabs" || nanoGptElevenLabsModel ? buildElevenLabsTextInput(text, tone, model) : text;
     const elevenLabsLanguageCode = cfg.elevenLabsLanguageCode?.trim();
