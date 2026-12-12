@@ -731,12 +731,27 @@ try {
     /BRIN_LOOK/u,
     "a character's group wording, Character Exchanges off: the sender only",
   );
+  // A name in the request does not bring the other character back either: not their look, not their gallery.
+  const namedCommand = { type: "selfie", context: "group selfie with everyone, Brin beside Aster" };
+  const brinGalleryBefore = await galleryCount(brin.id);
+  const namedOff = await selfie({ command: namedCommand, messageId: reply.id });
+  assert.match(namedOff, /ASTER_LOOK/u);
+  assert.doesNotMatch(namedOff, /BRIN_LOOK/u, "a name in a character's request adds no one, Character Exchanges off");
+  assert.equal(await galleryCount(brin.id), brinGalleryBefore, "and Brin's gallery gets nothing");
+  const namedByHand = await selfie({ command: namedCommand });
+  assert.match(namedByHand, /BRIN_LOOK/u, "asked for by hand, the same words still bring Brin");
   const writtenOn = await selfie({
     command: everyoneCommand,
     messageId: reply.id,
     chatMeta: { ...chatMeta, characterExchanges: true },
   });
   assert.match(writtenOn, /BRIN_LOOK/u, "Character Exchanges on: the chat's cast");
+  assert.deepEqual(
+    (lastEvents.find((event) => event.type === "selfie")!.data as { attachment: { withNames?: string[] } }).attachment
+      .withNames,
+    ["Brin"],
+    "the expanded cast is recorded for the history note",
+  );
   const byHand = await selfie({ command: everyoneCommand });
   assert.match(byHand, /BRIN_LOOK/u, "asked for by hand, group wording still means the chat's cast");
 

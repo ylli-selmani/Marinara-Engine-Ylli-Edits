@@ -525,6 +525,8 @@ async function generateSelfie(
       ? [companionPersona.id]
       : [];
   let selfieNegativeWithTags = selfieNegativePrompt;
+  // Who the history note lists besides the sender: the named companions, or the cast a "group selfie" expanded to.
+  let attachmentWithNames = companionNames;
   const selfieUseAvatarReferences = args.chatMeta.selfieUseAvatarReferences === true;
   const selfieIncludeCharacterAppearance = args.chatMeta.selfieIncludeCharacterAppearance === true;
   if (selfieUseAvatarReferences || selfieIncludeCharacterAppearance) {
@@ -543,6 +545,11 @@ async function generateSelfie(
         });
     // The persona isn't one of the chat's characters, so the persona's own group selfie adds them to the cast.
     const requestedNames = personaSubject ? Array.from(new Set([...castNames, args.charName])) : castNames;
+    if (!isGroupSelfie && !personaSubject) {
+      attachmentWithNames = Array.from(new Set(castNames.filter((name) => name !== args.charName)));
+    }
+    // A character's selfie with Character Exchanges off shows only the sender, whatever the prompt names.
+    const senderOnly = args.characterWritten === true && !args.chatMeta.characterExchanges && !isGroupSelfie;
     const referenceResolution = await resolveIllustratorCharacterReferences({
       charactersStore: args.chars,
       chatProjection: { chatId: args.chatId, getById: args.chars.getById },
@@ -565,7 +572,9 @@ async function generateSelfie(
       fallbackToChatCharacters: false,
       // A named group is exactly who was named, so a name in the prompt ("at Cora's house") adds no one; the budget
       // covers the whole group (the sender and up to 6 more), so no one loses their appearance or picture.
-      ...(isGroupSelfie ? { inferCharactersFromPrompt: false, includePersonaWhenMentionedInPrompt: false } : {}),
+      ...(isGroupSelfie || senderOnly
+        ? { inferCharactersFromPrompt: false, includePersonaWhenMentionedInPrompt: false }
+        : {}),
       maxReferences: Math.max(6, requestedNames.length),
       includeWardrobeExtras: imageConnectionTakesEntryPictures(imgConnFull),
       personaGallery: createPersonaGalleryStorage(args.db),
@@ -808,7 +817,7 @@ async function generateSelfie(
         // Names the sender in later prompt history; a merged group reply can hold several speakers.
         characterName: args.charName,
         ...(selfieCaption ? { selfieCaption } : {}),
-        ...(isGroupSelfie ? { withNames: companionNames } : {}),
+        ...(attachmentWithNames.length > 0 ? { withNames: attachmentWithNames } : {}),
       };
       if (args.messageId) {
         const generationSwipeIndex = Number.isInteger(args.swipeIndex) ? args.swipeIndex! : 0;

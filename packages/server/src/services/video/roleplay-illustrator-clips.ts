@@ -125,7 +125,7 @@ export function createRoleplayClipTools(args: {
       requestedNames: names,
       promptText: names.join("\n"),
       fallbackToChatCharacters: !castNames,
-      ...(castNames ? { inferCharactersFromPrompt: false } : {}),
+      ...(castNames ? { inferCharactersFromPrompt: false, includePersonaWhenMentionedInPrompt: false } : {}),
       includeReferenceImages: false,
       maxReferences: 12,
     });
@@ -149,7 +149,9 @@ export function createRoleplayClipTools(args: {
       meta: args.chatMeta,
       setup: clipSetup,
       sourceExchange: [
-        withManualIllustratorCastRequest(opts.request ? `Requested clip: ${opts.request}` : "", opts.castNames) ?? "",
+        // The cast line leads: the director keeps only the start of the exchange, so a long request must not push it out.
+        withManualIllustratorCastRequest("", opts.castNames) ?? "",
+        opts.request ? `Requested clip: ${opts.request}` : "",
         formatRecentVideoContext(await createChatsStorage(args.db).listMessages(args.chatId), {
           count: await loadIllustratorContextSize(args.db),
           endMessageId: opts.messageId,
