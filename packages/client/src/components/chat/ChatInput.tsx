@@ -1989,6 +1989,7 @@ export const ChatInput = memo(function ChatInput({
         {/* Attachment button */}
         <ComposerMenu
           fileInputRef={fileInputRef}
+          mode={mode}
           hasAttachments={attachments.length > 0}
           onFileChange={handleFileUpload}
           disabled={!activeChatId || isInputBusy}

@@ -1,7 +1,7 @@
 // The composer menu behind the plus button, in both composers (roleplay ChatInput, Conversation ConversationInput):
 // the plus button opens it, "Attach files or photos" opens the file picker, the keyboard reaches it, and on a touch phone
 // it is a bottom sheet with a grab handle and thumb-sized rows. Rows that need details open a form (a dialog, a sheet
-// on a phone) that runs the line it shows.
+// on a phone) that runs the line it shows. More is a submenu that pins rows to the top level or keeps them under it.
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { seedUIState } from "./ui-state-fixture.js";
@@ -189,6 +189,86 @@ for (const mode of MODES) {
           else await expect(rows.nth(index)).not.toHaveAttribute("aria-haspopup", "dialog");
         }
       }
+    });
+
+    test("More lists every row, and a pin moves a row between the top level and More", async ({ page }) => {
+      await openChat(page, chatId);
+      await plusButton(page).click();
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "top");
+      await expect(row(page, "More")).toHaveAttribute("aria-haspopup", "menu");
+      await row(page, "More").click();
+      // The list swaps in place: still open, with a back row on top and every command row, pinned.
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "more");
+      await expect(menu(page)).toBeVisible();
+      await expect(row(page, "More")).toContainText("Back");
+      const sectionRows: Record<string, readonly string[]> = ROWS[mode];
+      const commands = [...sectionRows.fun!, ...(sectionRows.reference ?? []), ...sectionRows.chat!];
+      for (const name of commands) {
+        await expect(row(page, name)).toBeVisible();
+        await expect(menu(page).getByRole("button", { name: `Move ${name} to More` })).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        );
+      }
+
+      // Unpinned: gone from the top level, still in More with its pin off.
+      await menu(page).getByRole("button", { name: "Move Roll dice to More" }).click();
+      await expect(menu(page).getByRole("button", { name: "Keep Roll dice in the menu" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(row(page, "Roll dice")).toBeVisible();
+      await row(page, "More").click();
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "top");
+      await expect(row(page, "Roll dice")).toHaveCount(0);
+      await expect(row(page, "Help")).toBeVisible();
+
+      // Pinned again: back on the top level.
+      await row(page, "More").click();
+      await menu(page).getByRole("button", { name: "Keep Roll dice in the menu" }).click();
+      await row(page, "More").click();
+      await expect(row(page, "Roll dice")).toBeVisible();
+    });
+
+    test("a reordered pin shows in its new place at the top level", async ({ page }) => {
+      await openChat(page, chatId);
+      await plusButton(page).click();
+      await row(page, "More").click();
+      const [first, second] = [ROWS[mode].fun[2], ROWS[mode].fun[3]];
+      await menu(page)
+        .getByRole("button", { name: `Reorder ${second}` })
+        .focus();
+      await page.keyboard.press("Alt+ArrowUp");
+      await row(page, "More").click();
+      const fun = menu(page).locator('[data-composer-menu-section="fun"] [role="menuitem"]');
+      await expect(fun).toHaveCount(ROWS[mode].fun.length);
+      await expect(fun.nth(2)).toContainText(second);
+      await expect(fun.nth(3)).toContainText(first);
+    });
+
+    test("the keyboard drills into More and back", async ({ page }, testInfo) => {
+      test.skip(testInfo.project.name !== "desktop-chromium", "Keyboard use is the desktop path.");
+      await openChat(page, chatId);
+      await plusButton(page).focus();
+      await page.keyboard.press("Enter");
+      await row(page, "More").focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "more");
+      // Focus lands on the first row, not on the back row.
+      await expect(menu(page).locator(":focus")).toHaveAttribute("role", "menuitem");
+      await expect(menu(page).locator(":focus")).not.toContainText("Back");
+      await page.keyboard.press("ArrowLeft");
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "top");
+      await expect(row(page, "More")).toBeFocused();
+      // Escape backs out of More too, and only the next one closes the menu.
+      await page.keyboard.press("ArrowRight");
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "more");
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toHaveAttribute("data-composer-menu-view", "top");
+      await expect(row(page, "More")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toHaveCount(0);
+      await expect(plusButton(page)).toBeFocused();
     });
 
     test("without the Illustrator, its rows stay out of the menu", async ({ page }) => {

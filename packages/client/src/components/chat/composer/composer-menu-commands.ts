@@ -21,12 +21,14 @@ import {
   Video,
   type LucideIcon,
 } from "lucide-react";
-import type { MenuItem } from "../../ui/Popover";
-import type { ComposerMenuSection } from "./ComposerMenu";
+import type { ComposerMenuMode } from "../../../lib/composer-menu-pins";
+import type { ComposerMenuItem, ComposerMenuSection } from "./ComposerMenu";
 
-export type ComposerMenuMode = "roleplay" | "conversation";
+export type { ComposerMenuMode };
 
 export interface ComposerMenuCommandRow {
+  /** What the saved pins name: the command, so a renamed row resets its pin. Unique within a mode. */
+  id: string;
   command: string;
   section: "fun" | "chat";
   /** `run` executes `/command` as it is; `form` opens the command's form for its details. */
@@ -34,11 +36,14 @@ export interface ComposerMenuCommandRow {
   icon: LucideIcon;
   labelKey: string;
   hintKey: string;
+  /** A row with children opens them in place instead of running; its own `action` is then unused. */
+  children?: readonly ComposerMenuCommandRow[];
 }
 
 export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuCommandRow[]> = {
   conversation: [
     {
+      id: "selfie",
       command: "selfie",
       section: "fun",
       action: "form",
@@ -47,6 +52,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.selfie.hint",
     },
     {
+      id: "video",
       command: "video",
       section: "fun",
       // A clip costs money and goes to one character: the form names who sends it before it runs.
@@ -56,6 +62,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.videoMessage.hint",
     },
     {
+      id: "games",
       command: "games",
       section: "fun",
       action: "run",
@@ -64,6 +71,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.games.hint",
     },
     {
+      id: "roll",
       command: "roll",
       section: "fun",
       action: "form",
@@ -72,6 +80,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.roll.hint",
     },
     {
+      id: "status",
       command: "status",
       section: "chat",
       action: "form",
@@ -80,6 +89,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.status.hint",
     },
     {
+      id: "remind",
       command: "remind",
       section: "chat",
       action: "form",
@@ -88,6 +98,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.remind.hint",
     },
     {
+      id: "help",
       command: "help",
       section: "chat",
       action: "run",
@@ -98,6 +109,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
   ],
   roleplay: [
     {
+      id: "illustrate",
       command: "illustrate",
       section: "fun",
       action: "form",
@@ -106,6 +118,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.illustrate.hint",
     },
     {
+      id: "video",
       command: "video",
       section: "fun",
       action: "form",
@@ -114,6 +127,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.videoClip.hint",
     },
     {
+      id: "roll",
       command: "roll",
       section: "fun",
       action: "form",
@@ -122,6 +136,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.roll.hint",
     },
     {
+      id: "random",
       command: "random",
       section: "fun",
       action: "run",
@@ -130,6 +145,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.random.hint",
     },
     {
+      id: "guided",
       command: "guided",
       section: "chat",
       action: "form",
@@ -138,6 +154,7 @@ export const COMPOSER_MENU_ROWS: Record<ComposerMenuMode, readonly ComposerMenuC
       hintKey: "chat.input.menu.commands.guided.hint",
     },
     {
+      id: "help",
       command: "help",
       section: "chat",
       action: "run",
@@ -168,19 +185,21 @@ export function buildComposerMenuSections(input: {
   t: TFunction;
   run: (commandLine: string) => void;
   openForm: (command: string) => void;
-  reference?: MenuItem[];
+  reference?: ComposerMenuItem[];
 }): ComposerMenuSection[] {
   const { t } = input;
   const rows = getComposerMenuRows(input.mode, input.canRun);
-  const toItem = (row: ComposerMenuCommandRow): MenuItem => {
-    const waiting = input.busy === true && row.action === "run";
+  const toItem = (row: ComposerMenuCommandRow): ComposerMenuItem => {
+    const waiting = input.busy === true && row.action === "run" && !row.children;
     return {
+      id: row.id,
       label: t(row.labelKey),
       // A waiting row says why, rather than sitting there disabled.
       hint: t(waiting ? "chat.input.menu.waitForReply" : row.hintKey),
       icon: createElement(row.icon, { size: "1rem", "aria-hidden": true }),
       disabled: waiting,
-      opensDialog: row.action === "form",
+      opensDialog: row.action === "form" && !row.children,
+      children: row.children?.map(toItem),
       onSelect: () => (row.action === "run" ? input.run(`/${row.command}`) : input.openForm(row.command)),
     };
   };
