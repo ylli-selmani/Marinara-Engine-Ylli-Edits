@@ -36,6 +36,8 @@ const { generateRoutes } = await import("../../../packages/server/src/routes/gen
 const { chatsRoutes } = await import("../../../packages/server/src/routes/chats.routes.js");
 const { handleConversationSelfieCommand, splitSelfieCaption } =
   await import("../../../packages/server/src/services/generation/conversation-selfie-command-runtime.js");
+const { buildConversationCommandsReminder } =
+  await import("../../../packages/server/src/services/generation/conversation-command-runtime.js");
 const { createGalleryStorage } = await import("../../../packages/server/src/services/storage/gallery.storage.js");
 const { logger } = await import("../../../packages/server/src/lib/logger.js");
 const { createChatsStorage } = await import("../../../packages/server/src/services/storage/chats.storage.js");
@@ -46,7 +48,7 @@ const { createCharacterGalleryStorage } =
   await import("../../../packages/server/src/services/storage/character-gallery.storage.js");
 const { createPersonaGalleryStorage } =
   await import("../../../packages/server/src/services/storage/persona-gallery.storage.js");
-const { characterDataSchema } = await import("../../../packages/shared/dist/index.js");
+const { characterDataSchema, replaceBuiltInAgentDefinitions } = await import("../../../packages/shared/dist/index.js");
 const { saveLorebookImage } = await import("../../../packages/server/src/services/lorebook/lorebook-images.js");
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -162,11 +164,15 @@ try {
   const chatMeta = { imageGenConnectionId: image.id, selfieIncludeCharacterAppearance: true };
   await chats.patchMetadata(conversation.id, chatMeta);
 
+  let lastEvents: Array<Record<string, unknown>> = [];
   const selfie = async (options: {
+    command?: Record<string, unknown>;
     generationGuide?: string;
     chatMeta?: Record<string, unknown>;
     debugMode?: boolean;
     withNegativeTags?: boolean;
+    /** The reply a character's own [selfie] belongs to; a selfie asked for by hand has none. */
+    messageId?: string;
     lorebookImageEntries?: Parameters<typeof handleConversationSelfieCommand>[0]["lorebookImageEntries"];
   }) => {
     writerUrls.length = 0;
@@ -175,9 +181,13 @@ try {
     negativePrompts.length = 0;
     const events: Array<Record<string, unknown>> = [];
     const handled = await handleConversationSelfieCommand({
-      command: { type: "selfie" } as Parameters<typeof handleConversationSelfieCommand>[0]["command"],
+      command: (options.command ?? { type: "selfie" }) as Parameters<
+        typeof handleConversationSelfieCommand
+      >[0]["command"],
       characterId: aster.id,
       chatId: conversation.id,
+      messageId: options.messageId,
+      characterWritten: Boolean(options.messageId),
       chatMeta: options.chatMeta ?? chatMeta,
       charInfo: [
         {
@@ -207,6 +217,7 @@ try {
       lorebookImageEntries: options.lorebookImageEntries,
     });
     assert.equal(handled, true);
+    lastEvents = events;
     assert.equal(imagePrompts.length, 1, JSON.stringify(events));
     return imagePrompts[0]!;
   };
@@ -567,6 +578,227 @@ try {
   assert.match(imagePrompts.at(-1) ?? "", /ASTER_LOOK/u);
   assert.doesNotMatch(imagePrompts.at(-1) ?? "", /BRIN_LOOK|FEL_LOOK/u, "the writer's echo of the chat makes no group");
   writerAnswer = "selfie taken by Pat, cafe";
+
+  // A group selfie: the sender takes it and the people named are in it (selfie form, /selfie with="…", a character's
+  // own [selfie: with="…"]). The cast follows the list, and the history note names the others.
+  const groupSelfie = async (chatId: string, payload: Record<string, unknown>) => {
+    writerRequests.length = 0;
+    imagePrompts.length = 0;
+    negativePrompts.length = 0;
+    initImages.length = 0;
+    const response = await app.inject({ method: "POST", url: `/api/gallery/${chatId}/selfie`, payload });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json() as { id: string; messageId: string | null };
+  };
+  const attachmentOf = async (messageId: string | null) => {
+    assert.ok(messageId, "the selfie is posted in the chat");
+    const extra = JSON.parse(String((await chats.getMessage(messageId))?.extra ?? "{}")) as {
+      attachments?: Array<Record<string, unknown>>;
+    };
+    return extra.attachments![0]!;
+  };
+  const peekHas = async (chatId: string, note: string) => {
+    const peeked = await app.inject({
+      method: "POST",
+      url: "/api/generate/dryRun",
+      payload: { chatId, returnPrompt: true },
+    });
+    assert.equal(peeked.statusCode, 200, peeked.body);
+    return JSON.stringify(peeked.json().prompt).includes(note);
+  };
+  const asterWithBrin = await groupSelfie(personaChat.id, {
+    characterId: aster.id,
+    withCharacterIds: [brin.id],
+    context: "at the beach",
+  });
+  assert.match(imagePrompts[0]!, /ASTER_LOOK/u);
+  assert.match(imagePrompts[0]!, /BRIN_LOOK/u, "the other person named is in it");
+  assert.doesNotMatch(imagePrompts[0]!, /FEL_LOOK/u, "the user is not in it unless named");
+  assert.doesNotMatch(negativePrompts[0]!, /NEG_ASTER|NEG_BRIN/u, "a group selfie adds no one's negative tags");
+  assert.match(writerRequests.at(-1) ?? "", /group selfie taken by Aster, with Brin in it/u, "the writer is told who");
+  const asterWithBrinAttachment = await attachmentOf(asterWithBrin.messageId);
+  assert.deepEqual(asterWithBrinAttachment.withNames, ["Brin"]);
+  assert.equal(asterWithBrinAttachment.characterName, "Aster", "the one who took it is still the sender");
+  assert.equal((await chats.getMessage(asterWithBrin.messageId!))?.characterId, aster.id);
+  assert.ok(await peekHas(personaChat.id, "[Aster sent a selfie with Brin: "), "the note names the others");
+  // The user can be in it too, and the sender can be the user.
+  const asterWithFel = await groupSelfie(personaChat.id, { characterId: aster.id, withPersona: true });
+  assert.match(imagePrompts[0]!, /ASTER_LOOK/u);
+  assert.match(imagePrompts[0]!, /FEL_LOOK/u, "the persona is in it");
+  assert.deepEqual((await attachmentOf(asterWithFel.messageId)).withNames, ["Fel"]);
+  assert.ok(await peekHas(personaChat.id, "[Aster sent a selfie with Fel: "));
+  const felWithBoth = await groupSelfie(personaChat.id, { persona: true, withCharacterIds: [aster.id, brin.id] });
+  assert.match(imagePrompts[0]!, /FEL_LOOK/u);
+  assert.match(imagePrompts[0]!, /ASTER_LOOK/u);
+  assert.match(imagePrompts[0]!, /BRIN_LOOK/u);
+  assert.deepEqual((await attachmentOf(felWithBoth.messageId)).withNames, ["Aster", "Brin"]);
+  assert.ok(await peekHas(personaChat.id, "[Fel sent a selfie with Aster and Brin: "), "two others read as 'A and B'");
+  // The user's own "group selfie with everyone" records the characters it expanded to.
+  const felEveryone = await groupSelfie(personaChat.id, { persona: true, context: "a group selfie with everyone" });
+  assert.match(imagePrompts[0]!, /BRIN_LOOK/u);
+  assert.deepEqual([...((await attachmentOf(felEveryone.messageId)).withNames as string[])].sort(), ["Aster", "Brin"]);
+  // Without others the selfie is as it was: no field, no "with".
+  const alone = await groupSelfie(personaChat.id, { characterId: aster.id });
+  assert.doesNotMatch(imagePrompts[0]!, /BRIN_LOOK|FEL_LOOK/u);
+  assert.equal("withNames" in (await attachmentOf(alone.messageId)), false);
+  // Someone who isn't in the chat, the sender twice, or the user as both sender and extra are refused or ignored.
+  const refused = await app.inject({
+    method: "POST",
+    url: `/api/gallery/${personaChat.id}/selfie`,
+    payload: { characterId: aster.id, withCharacterIds: ["not-in-this-chat"] },
+  });
+  assert.equal(refused.statusCode, 400, refused.body);
+  const twice = await app.inject({
+    method: "POST",
+    url: `/api/gallery/${personaChat.id}/selfie`,
+    payload: { persona: true, withPersona: true },
+  });
+  assert.equal(twice.statusCode, 400, twice.body);
+
+  // A crowded chat, with the sender last in chat order: the sender and 6 others are all drawn, and a 7th other is
+  // refused for the limit (not for being outside the chat). Naming a group scopes the cast to it, so a name in the
+  // request ("at Cora Smith's house") adds no one; a lone selfie still picks that up.
+  const crowd = [];
+  for (const [index, name] of ["Cy0", "Cy1", "Cy2", "Cy3", "Cy4", "Cy5", "Cora Smith"].entries()) {
+    const member = await characters.create(
+      characterDataSchema.parse({
+        name,
+        appearance: index < 6 ? `CROWD${index}_LOOK` : "CORA_LOOK",
+        extensions: { imageAppearanceEnabled: true },
+      }),
+    );
+    assert.ok(member);
+    crowd.push(member);
+  }
+  const crowdChat = await chats.create({
+    name: "Crowd selfies",
+    mode: "conversation",
+    characterIds: [...crowd.map((member) => member.id), brin.id, aster.id],
+    personaId: fel.id,
+    connectionId: text.id,
+  });
+  assert.ok(crowdChat);
+  await chats.patchMetadata(crowdChat.id, a1111Meta);
+  const sixOthers = crowd.slice(0, 6);
+  const crowded = await groupSelfie(crowdChat.id, {
+    characterId: aster.id,
+    withCharacterIds: sixOthers.map((member) => member.id),
+    context: "at Cora Smith's house",
+  });
+  assert.ok(crowded.id);
+  assert.match(imagePrompts[0]!, /ASTER_LOOK/u, "the sender keeps their appearance with 6 others");
+  for (let index = 0; index < 6; index += 1) assert.match(imagePrompts[0]!, new RegExp(`CROWD${index}_LOOK`, "u"));
+  assert.doesNotMatch(imagePrompts[0]!, /CORA_LOOK/u, "a name in the request adds no one to a named group");
+  await groupSelfie(crowdChat.id, { characterId: aster.id, context: "at Cora Smith's house" });
+  assert.match(imagePrompts[0]!, /CORA_LOOK/u, "precondition: a lone selfie still picks up a name from the request");
+  const tooMany = await app.inject({
+    method: "POST",
+    url: `/api/gallery/${crowdChat.id}/selfie`,
+    payload: { characterId: aster.id, withCharacterIds: [...sixOthers, brin].map((member) => member.id) },
+  });
+  assert.equal(tooMany.statusCode, 400, tooMany.body);
+  assert.match(tooMany.body, /at most 6 people/u, "refused for the limit, not for a stranger");
+
+  // A character's own [selfie: with="Brin"] counts only where Character Exchanges is on, and only for characters of
+  // the chat; otherwise it is a solo selfie.
+  const withBrinCommand = { type: "selfie", withNames: ["brin", "Nobody"] };
+  const soloByDefault = await selfie({ command: withBrinCommand });
+  assert.doesNotMatch(soloByDefault, /BRIN_LOOK/u, "Character Exchanges off: a solo selfie");
+  assert.equal(
+    "withNames" in (lastEvents.find((event) => event.type === "selfie")!.data as { attachment: object }).attachment,
+    false,
+  );
+  const grouped = await selfie({ command: withBrinCommand, chatMeta: { ...chatMeta, characterExchanges: true } });
+  assert.match(grouped, /ASTER_LOOK/u);
+  assert.match(grouped, /BRIN_LOOK/u, "Character Exchanges on: Brin is in it");
+  assert.deepEqual(
+    (lastEvents.find((event) => event.type === "selfie")!.data as { attachment: { withNames?: string[] } }).attachment
+      .withNames,
+    ["Brin"],
+    "a name that is nobody in the chat is dropped",
+  );
+
+  // "Group selfie with everyone" in a character's own [selfie] follows Character Exchanges: off, it shows only the
+  // sender; on, the chat's cast. Asked for by hand, the wording still means the whole chat.
+  const reply = await chats.createMessage({
+    chatId: conversation.id,
+    role: "assistant",
+    characterId: aster.id,
+    content: "Smile!",
+  } as never);
+  assert.ok(reply);
+  const everyoneCommand = { type: "selfie", context: "group selfie with everyone" };
+  const writtenOff = await selfie({ command: everyoneCommand, messageId: reply.id });
+  assert.match(writtenOff, /ASTER_LOOK/u);
+  assert.doesNotMatch(
+    writtenOff,
+    /BRIN_LOOK/u,
+    "a character's group wording, Character Exchanges off: the sender only",
+  );
+  // A name in the request does not bring the other character back either: not their look, not their gallery.
+  const namedCommand = { type: "selfie", context: "group selfie with everyone, Brin beside Aster" };
+  const brinGalleryBefore = await galleryCount(brin.id);
+  const namedOff = await selfie({ command: namedCommand, messageId: reply.id });
+  assert.match(namedOff, /ASTER_LOOK/u);
+  assert.doesNotMatch(namedOff, /BRIN_LOOK/u, "a name in a character's request adds no one, Character Exchanges off");
+  assert.equal(await galleryCount(brin.id), brinGalleryBefore, "and Brin's gallery gets nothing");
+  const namedByHand = await selfie({ command: namedCommand });
+  assert.match(namedByHand, /BRIN_LOOK/u, "asked for by hand, the same words still bring Brin");
+  const writtenOn = await selfie({
+    command: everyoneCommand,
+    messageId: reply.id,
+    chatMeta: { ...chatMeta, characterExchanges: true },
+  });
+  assert.match(writtenOn, /BRIN_LOOK/u, "Character Exchanges on: the chat's cast");
+  assert.deepEqual(
+    (lastEvents.find((event) => event.type === "selfie")!.data as { attachment: { withNames?: string[] } }).attachment
+      .withNames,
+    ["Brin"],
+    "the expanded cast is recorded for the history note",
+  );
+  const byHand = await selfie({ command: everyoneCommand });
+  assert.match(byHand, /BRIN_LOOK/u, "asked for by hand, group wording still means the chat's cast");
+
+  // The instruction mentions with="…" only where it can work: Character Exchanges on, and two or more characters.
+  const reminderFor = async (meta: Record<string, unknown>, characterIds: string[]) =>
+    (await buildConversationCommandsReminder({
+      enabled: true,
+      chatMode: "conversation",
+      chatMeta: meta,
+      characterIds,
+      personaName: "Fel",
+      chatId: conversation.id,
+      musicPlayerEnabled: false,
+      chats: { list: async () => [] },
+      chars: { getById: async () => null },
+      agentsStore: {} as never,
+      db,
+      wrapFormat: "none",
+      resolvePromptMacros: (value) => value,
+    })) ?? "";
+  // [selfie] is an Illustrator command: it is offered only while that package is installed.
+  replaceBuiltInAgentDefinitions([
+    {
+      id: "illustrator",
+      name: "Illustrator",
+      description: "Selfie fixture",
+      phase: "post_processing",
+      enabledByDefault: true,
+      category: "utility",
+      defaultTools: [],
+      defaultSettings: {},
+      defaultPromptTemplate: "",
+    },
+  ]);
+  const plainReminder = await reminderFor(chatMeta, [aster.id, brin.id]);
+  assert.match(plainReminder, /\[selfie\]/u, "the selfie command is offered");
+  assert.doesNotMatch(plainReminder, /with="Name, Name"/u, "no with= while Character Exchanges is off");
+  assert.match(await reminderFor({ ...chatMeta, characterExchanges: true }, [aster.id, brin.id]), /with="Name, Name"/u);
+  assert.doesNotMatch(
+    await reminderFor({ ...chatMeta, characterExchanges: true }, [aster.id]),
+    /with="Name, Name"/u,
+    "no with= with one character",
+  );
 
   const model = "gemini-3.1-flash-image";
   const nativeConnection = await connections.create({
