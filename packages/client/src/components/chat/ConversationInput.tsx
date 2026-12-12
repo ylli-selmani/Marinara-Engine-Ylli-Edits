@@ -768,6 +768,7 @@ export function ConversationInput({
         picture: openPictureForm,
         persona: personaName ? { name: personaName } : null,
         video: onGenerateVideo,
+        peekPrompt: onPeekPrompt,
         availableCapabilityIds,
         conversationGames: conversationGameSlashContributions,
       };
@@ -970,6 +971,7 @@ export function ConversationInput({
         picture: openPictureForm,
         persona: personaName ? { name: personaName } : null,
         video: onGenerateVideo,
+        peekPrompt: onPeekPrompt,
         availableCapabilityIds,
         conversationGames: conversationGameSlashContributions,
       };
@@ -1038,6 +1040,7 @@ export function ConversationInput({
       onIllustrate,
       onGenerateSelfie,
       onGenerateVideo,
+      onPeekPrompt,
       personaName,
       availableCapabilityIds,
       conversationGameSlashContributions,

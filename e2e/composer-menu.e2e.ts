@@ -94,18 +94,27 @@ const ROWS = {
     attach: ["Attach files or photos", "Generate a picture"],
     fun: ["Selfie", "Video message", "Games", "Roll dice"],
     reference: ["Link with @"],
-    chat: ["Status", "Remind me", "Help"],
+    chat: ["Status", "Remind me", "New scene", "Messages", "Peek prompt", "Help"],
   },
   roleplay: {
     attach: ["Attach files or photos", "Generate a picture"],
-    fun: ["Illustrate", "Video clip", "Roll dice", "Random event"],
-    chat: ["Guide the reply", "Help"],
+    fun: ["Illustrate", "Video clip", "Roll dice", "Random event", "HTML panel"],
+    chat: ["Guide the reply", "Impersonate", "Speak as", "New scene", "Messages", "Peek prompt", "Help"],
   },
 } as const;
 /** The rows that open a form, which show a chevron and say they open a dialog. */
 const FORM_ROWS: Record<(typeof MODES)[number], readonly string[]> = {
-  conversation: ["Generate a picture", "Selfie", "Video message", "Roll dice", "Status", "Remind me"],
-  roleplay: ["Generate a picture", "Illustrate", "Video clip", "Roll dice", "Guide the reply"],
+  conversation: ["Generate a picture", "Selfie", "Video message", "Roll dice", "Status", "Remind me", "New scene"],
+  roleplay: [
+    "Generate a picture",
+    "Illustrate",
+    "Video clip",
+    "Roll dice",
+    "HTML panel",
+    "Guide the reply",
+    "Speak as",
+    "New scene",
+  ],
 };
 
 for (const mode of MODES) {
@@ -322,6 +331,148 @@ for (const mode of MODES) {
       else await expect(composer(page)).toBeFocused();
     });
 
+    test("Messages opens its three forms, which say what is missing and run the line they show", async ({ page }) => {
+      await openChat(page, chatId);
+      await plusButton(page).click();
+      await row(page, "Messages").click();
+      // The submenu swaps in place, with a back row on top.
+      await expect(menu(page)).toBeVisible();
+      await expect(row(page, "Messages").first()).toContainText("Back");
+      for (const name of ["Hide messages", "Unhide messages", "Go to message"])
+        await expect(row(page, name)).toBeVisible();
+
+      await row(page, "Go to message").click();
+      const goto = form(page, "Go to message");
+      await expect(goto).toBeVisible();
+      await expect(composer(page)).toHaveValue("");
+      await goto.getByRole("button", { name: "Go", exact: true }).click();
+      await expect(goto.getByText("Enter a message number, 1 or higher.")).toBeVisible();
+      await goto.getByLabel("Message number").fill("1");
+      await expect(formLine(page, "Go to message")).toHaveText("/goto 1");
+      await goto.getByRole("button", { name: "Go", exact: true }).click();
+      await expect(goto).toHaveCount(0);
+
+      await plusButton(page).click();
+      await row(page, "Messages").click();
+      await row(page, "Hide messages").click();
+      const hide = form(page, "Hide messages");
+      await hide.getByRole("button", { name: "Hide", exact: true }).click();
+      await expect(hide.getByText("Enter a message number, or the first and last.")).toBeVisible();
+      await hide.getByLabel("First message").fill("2");
+      await hide.getByLabel("Last message").fill("4");
+      await expect(formLine(page, "Hide messages")).toHaveText("/hide 2-4");
+      // Roleplay can hide from one character, which Conversation can't.
+      if (mode === "roleplay") {
+        await hide.getByText("Menu fixture", { exact: true }).first().click();
+        await expect(formLine(page, "Hide messages")).toHaveText('/hide 2-4 "Menu fixture"');
+      } else {
+        await expect(hide.getByText("Hide only from (optional)")).toHaveCount(0);
+      }
+    });
+
+    test("Peek prompt opens the prompt preview", async ({ page }) => {
+      await page.route(`**/api/chats/${chatId}/peek-prompt`, (route) =>
+        route.fulfill({
+          json: {
+            messages: [{ role: "system", content: "PEEK_ROW_FIXTURE" }],
+            parameters: {},
+            chatMode: mode,
+            exact: false,
+            source: "live_preview",
+          },
+        }),
+      );
+      await openChat(page, chatId);
+      await composer(page).fill("keep this");
+      await plusButton(page).click();
+      await row(page, "Peek prompt").click();
+      const viewer = page.getByRole("dialog", { name: "Assembled Prompt", exact: true });
+      await expect(viewer).toBeVisible();
+      await expect(viewer.getByText("Live Preview", { exact: true })).toBeVisible();
+      await expect(composer(page)).toHaveValue("keep this");
+    });
+
+    if (mode === "roleplay") {
+      test("Impersonate opens its three forms; the prompt one saves and resets", async ({ page }) => {
+        await openChat(page, chatId);
+        await plusButton(page).click();
+        await row(page, "Impersonate").click();
+        await expect(row(page, "Impersonate").first()).toContainText("Back");
+        for (const name of ["Write it as a draft", "Post it", "Impersonate prompt"]) {
+          await expect(row(page, name)).toBeVisible();
+        }
+
+        await row(page, "Write it as a draft").click();
+        const draft = form(page, "Write it as a draft");
+        await expect(formLine(page, "Write it as a draft")).toHaveText("/impersonate_draft");
+        await draft.getByLabel("Direction (optional)").fill("Admit she was right");
+        await expect(formLine(page, "Write it as a draft")).toHaveText("/impersonate_draft Admit she was right");
+        await draft.getByRole("button", { name: "Cancel", exact: true }).click();
+
+        await plusButton(page).click();
+        await row(page, "Impersonate").click();
+        await row(page, "Post it").click();
+        await expect(formLine(page, "Post it")).toHaveText("/impersonate_post");
+        await form(page, "Post it").getByRole("button", { name: "Cancel", exact: true }).click();
+
+        await plusButton(page).click();
+        await row(page, "Impersonate").click();
+        await row(page, "Impersonate prompt").click();
+        const prompt = form(page, "Impersonate prompt");
+        await prompt.getByRole("button", { name: "Save prompt", exact: true }).click();
+        await expect(prompt.getByText("Write a prompt, or reset to the default.")).toBeVisible();
+        await prompt.getByLabel("Prompt", { exact: true }).fill("Stay in character");
+        await expect(formLine(page, "Impersonate prompt")).toHaveText('/impersonate_prompt "Stay in character"');
+        await prompt.getByRole("button", { name: "Save prompt", exact: true }).click();
+        await expect(prompt).toHaveCount(0);
+        await expect(page.getByText("Impersonate prompt updated", { exact: true })).toBeVisible();
+
+        await plusButton(page).click();
+        await row(page, "Impersonate").click();
+        await row(page, "Impersonate prompt").click();
+        // The form starts from the prompt the chat has now.
+        await expect(form(page, "Impersonate prompt").getByLabel("Prompt", { exact: true })).toHaveValue(
+          "Stay in character",
+        );
+        await form(page, "Impersonate prompt").getByRole("button", { name: "Reset to default", exact: true }).click();
+        await expect(form(page, "Impersonate prompt")).toHaveCount(0);
+        await expect(page.getByText(/Impersonate prompt reset/u)).toBeVisible();
+      });
+
+      test("New scene builds its line from the description", async ({ page }) => {
+        await openChat(page, chatId);
+        await plusButton(page).click();
+        await row(page, "New scene").click();
+        const scene = form(page, "New scene");
+        await expect(formLine(page, "New scene")).toHaveText("/scene");
+        await scene.getByLabel("What happens (optional)").fill("A rainy night");
+        await expect(formLine(page, "New scene")).toHaveText("/scene A rainy night");
+      });
+
+      test("Speak as and HTML panel build their lines", async ({ page }) => {
+        await openChat(page, chatId);
+        await plusButton(page).click();
+        await row(page, "Speak as").click();
+        const speak = form(page, "Speak as");
+        await expect(formLine(page, "Speak as")).toHaveText('/as "Menu fixture"');
+        await speak.getByLabel("Message (optional)").fill("Hello there");
+        await expect(formLine(page, "Speak as")).toHaveText('/as "Menu fixture" Hello there');
+        await speak.getByRole("button", { name: "Send", exact: true }).click();
+        await expect(speak).toHaveCount(0);
+        await expect(page.getByText("Hello there").first()).toBeVisible();
+
+        await plusButton(page).click();
+        await row(page, "HTML panel").click();
+        const html = form(page, "HTML panel");
+        await html.getByRole("button", { name: "Make panel", exact: true }).click();
+        await expect(html.getByText("Describe what the panel should show.")).toBeVisible();
+        await html.getByRole("button", { name: "Map", exact: true }).click();
+        await expect(html.getByLabel("What it shows")).toHaveValue(/top-down tabletop map/u);
+        await expect(formLine(page, "HTML panel")).toContainText("/html A top-down tabletop map");
+        await expect(html.getByText(/without scripts/u)).toBeVisible();
+      });
+    }
+
     if (mode === "conversation") {
       test("Link with @ types @ and opens the character list", async ({ page }) => {
         await openChat(page, chatId);
@@ -484,8 +635,16 @@ for (const mode of MODES) {
           const panel = menu(page).locator("xpath=ancestor::div[contains(@class, 'mari-chat-input-popup')][1]");
           const [buttonBox, panelBox] = await Promise.all([plusButton(page).boundingBox(), panel.boundingBox()]);
           expect(buttonBox && panelBox && panelBox.y + panelBox.height <= buttonBox.y).toBeTruthy();
-          // Every row fits on a 900px-tall window: nothing waits below a scroll.
-          expect(await panel.evaluate((el) => el.scrollHeight <= el.clientHeight)).toBe(true);
+          // The command rows no longer all fit on a 900px-tall window, so the panel scrolls (it was a fit before the
+          // Messages, Peek prompt and Roleplay rows): the last row stays reachable, and the panel stays on screen.
+          expect(await panel.evaluate((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowY))).toBe(true);
+          await row(page, "Help").scrollIntoViewIfNeeded();
+          const [helpBox, scrolledPanel] = await Promise.all([row(page, "Help").boundingBox(), panel.boundingBox()]);
+          expect(
+            helpBox && scrolledPanel && helpBox.y + helpBox.height <= scrolledPanel.y + scrolledPanel.height + 1,
+          ).toBe(true);
+          expect(scrolledPanel && scrolledPanel.y).toBeGreaterThanOrEqual(0);
+          await panel.evaluate((el) => (el.scrollTop = 0));
         }
         // Let the sheet's slide-in settle before the picture.
         await page.waitForTimeout(350);

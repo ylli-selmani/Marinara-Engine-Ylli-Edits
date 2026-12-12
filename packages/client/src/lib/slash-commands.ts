@@ -116,6 +116,8 @@ export interface SlashCommandContext {
     promptTemplateId?: string,
     characterNames?: string[],
   ) => void | Promise<void>;
+  /** Open the prompt preview for the chat, as typing `{{prompt}}` does. */
+  peekPrompt?: () => void;
   /** Make one in-world HTML artifact on the latest reply. */
   html?: (prompt: string) => void | Promise<void>;
   /** Open the Generate a picture form, with what `/photo` was given as its description. */
@@ -373,7 +375,7 @@ async function buildMacroHelpText(): Promise<string> {
     ),
     "",
     "Input Actions:",
-    "{{prompt}} - Open the prompt preview for the current chat without sending a message",
+    "To open the prompt preview for the current chat without sending a message, use /prompt (typing {{prompt}} does the same).",
   ].join("\n");
 }
 
@@ -596,7 +598,7 @@ function stripSingleWrappingQuotePair(input: string): string {
   return trimmed;
 }
 
-function resolveAsCommandTarget(
+export function resolveAsCommandTarget(
   args: string,
   characters: Array<{ id: string | null; name: string }>,
 ): { target: { id: string | null; name: string } | null; requestedName: string; message: string } {
@@ -1884,6 +1886,17 @@ const COMMANDS: SlashCommand[] = [
 
       ctx.invalidate();
       toast.success(`Restored ${targetIds.length} message${targetIds.length !== 1 ? "s" : ""} to AI context`);
+      return { handled: true };
+    },
+  },
+  {
+    name: "prompt",
+    description: "Open the prompt preview for the current chat without sending a message",
+    usage: "/prompt",
+    local: true,
+    async execute(_args, ctx) {
+      if (!ctx.peekPrompt) return { handled: true, feedback: await translateSlash("ui.chat.slash.prompt.unavailable") };
+      ctx.peekPrompt();
       return { handled: true };
     },
   },
