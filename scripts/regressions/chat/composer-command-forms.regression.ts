@@ -770,6 +770,13 @@ async function runTyped(line: string): Promise<FormRun> {
     { id: "c", name: "Rin" },
   ];
   assert.equal(initialComposerFormValues(spec, { mode: "conversation", characters: twinsFirst, persona }).who, "c");
+  // Selfie too: with nobody picked, the first character a name can reach sends it.
+  const selfieFirst = getComposerFormSpec("conversation", "selfie")!;
+  const twinsFirstContext = { mode: "conversation" as const, characters: twinsFirst, persona };
+  assert.deepEqual(
+    currentCast(selfieFirst, initialComposerFormValues(selfieFirst, twinsFirstContext), twinsFirstContext),
+    ["c"],
+  );
 }
 
 // ── A name the command would read as someone else is greyed too, checked with the command's own reader. ──
@@ -791,6 +798,11 @@ async function runTyped(line: string): Promise<FormRun> {
     ghost: "unnamable",
     "plain-ghost": "unnamable",
   });
+  // A lone unnamable pick drops out, and the first nameable character sends the selfie instead.
+  assert.deepEqual(
+    currentCast(selfie, { ...initialComposerFormValues(selfie, selfieContext), cast: ["me-char"] }, selfieContext),
+    ["emma-frost"],
+  );
   // Picking one of them leaves it out of the line.
   const picked = await runForm(
     "conversation",
