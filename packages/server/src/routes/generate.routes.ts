@@ -2336,11 +2336,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
           }
           regenerateUserSourceMessage = {
             role: "user",
-            content: appendUserMediaNotes(
-              attachmentInputs.content,
-              attachmentInputs.updatedAttachments ?? attachments,
-              readPersonaSnapshotName(parseExtra(regenMsg.extra)),
-            ),
+            content: attachmentInputs.content,
             ...(attachmentInputs.images.length ? { images: attachmentInputs.images } : {}),
             ...(attachmentInputs.files.length ? { files: attachmentInputs.files } : {}),
           };

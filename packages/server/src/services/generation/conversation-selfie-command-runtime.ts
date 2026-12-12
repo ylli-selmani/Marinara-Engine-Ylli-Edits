@@ -545,7 +545,8 @@ async function generateSelfie(
         });
     // The persona isn't one of the chat's characters, so the persona's own group selfie adds them to the cast.
     const requestedNames = personaSubject ? Array.from(new Set([...castNames, args.charName])) : castNames;
-    if (!isGroupSelfie && !personaSubject) {
+    // Group wording expands the cast; record the others (not the sender, character or persona) for the history note.
+    if (!isGroupSelfie) {
       attachmentWithNames = Array.from(new Set(castNames.filter((name) => name !== args.charName)));
     }
     // A character's selfie with Character Exchanges off shows only the sender, whatever the prompt names.

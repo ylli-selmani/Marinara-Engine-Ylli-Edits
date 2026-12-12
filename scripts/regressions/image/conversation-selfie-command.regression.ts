@@ -633,6 +633,10 @@ try {
   assert.match(imagePrompts[0]!, /BRIN_LOOK/u);
   assert.deepEqual((await attachmentOf(felWithBoth.messageId)).withNames, ["Aster", "Brin"]);
   assert.ok(await peekHas(personaChat.id, "[Fel sent a selfie with Aster and Brin: "), "two others read as 'A and B'");
+  // The user's own "group selfie with everyone" records the characters it expanded to.
+  const felEveryone = await groupSelfie(personaChat.id, { persona: true, context: "a group selfie with everyone" });
+  assert.match(imagePrompts[0]!, /BRIN_LOOK/u);
+  assert.deepEqual([...((await attachmentOf(felEveryone.messageId)).withNames as string[])].sort(), ["Aster", "Brin"]);
   // Without others the selfie is as it was: no field, no "with".
   const alone = await groupSelfie(personaChat.id, { characterId: aster.id });
   assert.doesNotMatch(imagePrompts[0]!, /BRIN_LOOK|FEL_LOOK/u);
