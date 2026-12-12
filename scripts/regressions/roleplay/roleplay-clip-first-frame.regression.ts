@@ -265,6 +265,39 @@ try {
   assert.ok(inferred.characterIds.includes(cyra.id), "without picks, a name in the prompt joins the clip");
   const picked = await tools.resolveClipCast(["Aster"], "Aster waves while Cyra waits outside", false, true);
   assert.deepEqual(picked.characterIds, [h.aster.id], "a picked cast adds no one from the prompt");
+  // The Clip Director is told the same: a picked cast is the only cast it hears of, in its list and its request.
+  const directorTools = createRoleplayClipTools({
+    db: h.db,
+    chat: roleplay,
+    chatMeta: { sceneVideoConnectionId: h.video.id },
+    chatId: roleplay.id,
+    characterNames: ["Aster", "Cyra"],
+    cast: () => ({
+      chatCharacters: [
+        { id: h.aster.id, name: "Aster", avatarPath: null },
+        { id: cyra.id, name: "Cyra", avatarPath: null },
+      ],
+      persona: null,
+    }),
+    charactersStore: h.characters,
+  });
+  await directorTools.writeClipPrompt({ messageId: "none", request: "A wave", withoutPicture: true });
+  const unpickedRequest = requests.director.at(-1) ?? "";
+  assert.match(unpickedRequest, /Aster, Cyra/u, "without picks, the Clip Director hears the whole roster");
+  assert.doesNotMatch(unpickedRequest, /Depict only these participants/u);
+  await directorTools.writeClipPrompt({
+    messageId: "none",
+    request: "A wave",
+    withoutPicture: true,
+    castNames: ["Aster"],
+  });
+  const pickedRequest = requests.director.at(-1) ?? "";
+  assert.match(pickedRequest, /Involved characters: Aster\. Depict only these participants\./u);
+  assert.doesNotMatch(
+    pickedRequest,
+    /Cyra/u,
+    "a picked cast keeps the rest of the roster out of the Clip Director's request",
+  );
 
   // ── A clip animated from a picture is filed under the people the picture shows, not the whole chat ──
   const duo = await h.createRoleplay("Duo", { characterIds: [h.aster.id, bram.id] });

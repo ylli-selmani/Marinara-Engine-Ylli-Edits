@@ -77,7 +77,7 @@ If it did not work: if the picture is made but cannot be posted, it stays in the
 
 A character decides on its own when to send a selfie. You do not type anything. Marinara generates the picture and posts it, and later replies see a short note of what it showed.
 
-In a group chat with **Character Exchanges** on (**Chat Settings → Autonomous Messaging**), a character can also take a selfie together with other characters of the chat. They are named in the tag, and the picture shows all of them. With **Character Exchanges** off, or for a name that is no character of this chat, the selfie shows only the character who sent it.
+In a group chat with **Character Exchanges** on (**Chat Settings → Autonomous Messaging**), a character can also take a selfie together with other characters of the chat. They are named in the tag, and the picture shows all of them. With **Character Exchanges** off, or for a name that is no character of this chat, the selfie shows only the character who sent it, and so does a character's own request for a "group selfie with everyone"; that wording keeps meaning the whole chat when you ask by hand.
 
 If it did not work: when you see the literal text `[selfie...]` in a message, check that the chat is in Conversation Mode, **Commands** and **Selfies** are on, **Generated Selfies** is on and **Selfie model** is set. If generation starts but fails, read the error about the image account.
 

@@ -1,6 +1,7 @@
 import { normalizeIllustratorVideoMode, normalizeVideoPromptInstructions } from "@marinara-engine/shared";
 import type { DB } from "../../db/connection.js";
 import { loadIllustratorContextSize } from "../generation/conversation-video-runtime.js";
+import { withManualIllustratorCastRequest } from "../generation/illustrator-manual-prompt-generation.js";
 import {
   resolveIllustratorCharacterReferences,
   type IllustratorChatCharacterReference,
@@ -107,14 +108,14 @@ export function createRoleplayClipTools(args: {
   };
   // Attach Card Appearance for videos, with instructions that speak to appearance: everyone in the scene (characters
   // and persona) with their appearance details, for the clip's writer to build in.
-  const clipAppearanceDetails = async (instructions: unknown) => {
+  // `castNames`: a picked Illustrate cast, so only those people (persona included, when picked) are described.
+  const clipAppearanceDetails = async (instructions: unknown, castNames?: readonly string[]) => {
     if (args.chatMeta.illustratorVideoIncludeCharacterAppearance !== true) return "";
     if (!videoInstructionsUseAppearance(instructions)) return "";
     const cast = args.cast();
-    const names = [
-      ...cast.chatCharacters.map((character) => character.name),
-      ...(cast.persona ? [cast.persona.name] : []),
-    ];
+    const names = castNames
+      ? [...castNames]
+      : [...cast.chatCharacters.map((character) => character.name), ...(cast.persona ? [cast.persona.name] : [])];
     const resolution = await resolveIllustratorCharacterReferences({
       charactersStore: args.charactersStore,
       chatProjection: { chatId: args.chatId, getById: args.charactersStore.getById },
@@ -123,7 +124,8 @@ export function createRoleplayClipTools(args: {
       ...cast,
       requestedNames: names,
       promptText: names.join("\n"),
-      fallbackToChatCharacters: true,
+      fallbackToChatCharacters: !castNames,
+      ...(castNames ? { inferCharactersFromPrompt: false } : {}),
       includeReferenceImages: false,
       maxReferences: 12,
     });
@@ -138,6 +140,8 @@ export function createRoleplayClipTools(args: {
     request: string;
     withoutPicture: boolean;
     referenceImagePrompt?: string;
+    /** A picked Illustrate cast: the Clip Director is told to depict only these people. */
+    castNames?: readonly string[];
   }) => {
     clipSetup ??= await resolveChatVideoSetup(args.db, args.chatMeta);
     return writeRoleplayClipDirection(args.db, {
@@ -145,7 +149,7 @@ export function createRoleplayClipTools(args: {
       meta: args.chatMeta,
       setup: clipSetup,
       sourceExchange: [
-        opts.request ? `Requested clip: ${opts.request}` : "",
+        withManualIllustratorCastRequest(opts.request ? `Requested clip: ${opts.request}` : "", opts.castNames) ?? "",
         formatRecentVideoContext(await createChatsStorage(args.db).listMessages(args.chatId), {
           count: await loadIllustratorContextSize(args.db),
           endMessageId: opts.messageId,
@@ -154,8 +158,8 @@ export function createRoleplayClipTools(args: {
         .filter(Boolean)
         .join("\n\n"),
       referenceImagePrompt: opts.referenceImagePrompt,
-      characterNames: args.characterNames,
-      appearanceDetails: await clipAppearanceDetails(clipSetup.videoConn.videoPromptInstructions),
+      characterNames: opts.castNames ? [...opts.castNames] : args.characterNames,
+      appearanceDetails: await clipAppearanceDetails(clipSetup.videoConn.videoPromptInstructions, opts.castNames),
       withoutPicture: opts.withoutPicture,
       debugMode: args.debugMode,
       signal: args.signal,

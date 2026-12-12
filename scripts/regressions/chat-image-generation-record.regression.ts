@@ -2133,7 +2133,9 @@ try {
   const describedElsewhereExtra = {
     attachments: [
       {
-        type: "image",
+        type: "image/png",
+        data: "data:image/png;base64,c3RhbGU=",
+        pictureUse: "sent",
         galleryId: v2.id,
         url: "v2 URL",
         prompt: "v2 prompt",
@@ -2150,6 +2152,24 @@ try {
     describedElsewhereExtra.attachments[0]!.descriptionGalleryId,
     copiedSource.id,
     "a description typed for a version that isn't shown follows that version's copy",
+  );
+  // Shown version first: B's note reads its own prompt. Selecting A's copy in the branch (the app's swap on a stored
+  // message) then reads the description typed for A.
+  const describedElsewhereMessage = await chats.createMessage({
+    chatId: describedElsewhereChat!.id,
+    role: "user",
+    content: "Look",
+    extra: describedElsewhereExtra,
+  } as never);
+  const describedElsewhereAttachment = async () =>
+    JSON.parse((await chats.getMessage(describedElsewhereMessage!.id))!.extra).attachments[0];
+  assert.ok(!formatSentPictureNotes([describedElsewhereExtra.attachments[0] as never]).includes("typed for the first"));
+  await selectChatImageVersion(db, describedElsewhereChat!.id, copiedSource.id);
+  const swappedToFirst = await describedElsewhereAttachment();
+  assert.equal(swappedToFirst.galleryId, copiedSource.id, "the branch's copy of the first version is shown");
+  assert.ok(
+    formatSentPictureNotes([swappedToFirst]).includes("typed for the first version"),
+    "the first version's note reads the description typed for it",
   );
   const branchV2 = branchRows.find((row) => row.filePath === v2.filePath)!;
   assert.ok(branchV2);

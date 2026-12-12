@@ -4116,6 +4116,7 @@ async function applyRetryResultEffects(args: {
                 messageId: retryMessageId,
                 request: [imagePrompt, writtenMotion].filter(Boolean).join("\n"),
                 withoutPicture: true,
+                castNames: pickedCast ?? undefined,
               });
               assertRetryActive();
               const cast = await clipTools.resolveClipCast(
@@ -4691,6 +4692,7 @@ async function applyRetryResultEffects(args: {
                             request: "",
                             withoutPicture: false,
                             referenceImagePrompt: imagePrompt,
+                            castNames: pickedCast ?? undefined,
                           })),
                         // Filed under the people the picture shows (and the persona), as the picture is.
                         characterIds: referenceResolution.personaId
@@ -4708,6 +4710,7 @@ async function applyRetryResultEffects(args: {
                           messageId: retryMessageId,
                           request: [imagePrompt, writtenMotion].filter(Boolean).join("\n"),
                           withoutPicture: true,
+                          castNames: pickedCast ?? undefined,
                         }),
                         firstFrame: videoFirstFrame,
                         avatar:

@@ -16669,6 +16669,7 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
                   characterId,
                   chatId: input.chatId,
                   messageId,
+                  characterWritten: true,
                   swipeIndex,
                   chatMeta,
                   charInfo,

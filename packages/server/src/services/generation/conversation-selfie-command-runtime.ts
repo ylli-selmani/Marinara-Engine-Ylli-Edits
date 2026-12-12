@@ -213,19 +213,27 @@ export function resolveSelfieCompanions<T extends { id: string; name: string }>(
   return picked.slice(0, SELFIE_COMPANIONS_MAX);
 }
 
+/**
+ * Who a selfie shows from its wording. Group wording ("group selfie with everyone") means the whole chat, except in a
+ * selfie a character wrote itself (`characterWritten`) where Character Exchanges is off: a character reaches the
+ * others only through that setting, so it shows the sender alone. A selfie asked for by hand keeps the inference.
+ */
 export function resolveConversationSelfieRequestedNames(args: {
   speakerName: string;
   chatCharacters: ReadonlyArray<{ name: string }>;
   generationGuide?: string | null;
   commandContext?: string | null;
   imagePrompt?: string | null;
+  characterWritten?: boolean;
+  characterExchanges?: boolean;
 }): string[] {
   const requestText = [args.generationGuide, args.commandContext, args.imagePrompt]
     .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
     .join("\n");
-  const names = GROUP_SELFIE_REQUEST_RE.test(requestText)
-    ? args.chatCharacters.map((character) => character.name)
-    : [args.speakerName];
+  const names =
+    GROUP_SELFIE_REQUEST_RE.test(requestText) && !(args.characterWritten && !args.characterExchanges)
+      ? args.chatCharacters.map((character) => character.name)
+      : [args.speakerName];
   return Array.from(new Set(names.map((name) => name.trim()).filter(Boolean)));
 }
 
@@ -234,6 +242,8 @@ export async function handleConversationSelfieCommand(args: {
   characterId: string | null;
   chatId: string;
   messageId?: string | null;
+  /** A character's own [selfie] tag in its reply, not a selfie asked for by hand. */
+  characterWritten?: boolean;
   swipeIndex?: number | null;
   chatMeta: Record<string, unknown>;
   charInfo: PromptCharacter[];
@@ -524,6 +534,8 @@ async function generateSelfie(
       : resolveConversationSelfieRequestedNames({
           speakerName: args.charName,
           chatCharacters: args.charInfo,
+          characterWritten: args.characterWritten === true,
+          characterExchanges: !!args.chatMeta.characterExchanges,
           generationGuide: args.generationGuide,
           commandContext: args.command.context,
           // A writer that read the chat can echo "group selfie" from it: then only the request itself asks for a group.

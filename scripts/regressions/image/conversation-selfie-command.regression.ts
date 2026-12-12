@@ -171,6 +171,8 @@ try {
     chatMeta?: Record<string, unknown>;
     debugMode?: boolean;
     withNegativeTags?: boolean;
+    /** The reply a character's own [selfie] belongs to; a selfie asked for by hand has none. */
+    messageId?: string;
     lorebookImageEntries?: Parameters<typeof handleConversationSelfieCommand>[0]["lorebookImageEntries"];
   }) => {
     writerUrls.length = 0;
@@ -184,6 +186,8 @@ try {
       >[0]["command"],
       characterId: aster.id,
       chatId: conversation.id,
+      messageId: options.messageId,
+      characterWritten: Boolean(options.messageId),
       chatMeta: options.chatMeta ?? chatMeta,
       charInfo: [
         {
@@ -709,6 +713,32 @@ try {
     ["Brin"],
     "a name that is nobody in the chat is dropped",
   );
+
+  // "Group selfie with everyone" in a character's own [selfie] follows Character Exchanges: off, it shows only the
+  // sender; on, the chat's cast. Asked for by hand, the wording still means the whole chat.
+  const reply = await chats.createMessage({
+    chatId: conversation.id,
+    role: "assistant",
+    characterId: aster.id,
+    content: "Smile!",
+  } as never);
+  assert.ok(reply);
+  const everyoneCommand = { type: "selfie", context: "group selfie with everyone" };
+  const writtenOff = await selfie({ command: everyoneCommand, messageId: reply.id });
+  assert.match(writtenOff, /ASTER_LOOK/u);
+  assert.doesNotMatch(
+    writtenOff,
+    /BRIN_LOOK/u,
+    "a character's group wording, Character Exchanges off: the sender only",
+  );
+  const writtenOn = await selfie({
+    command: everyoneCommand,
+    messageId: reply.id,
+    chatMeta: { ...chatMeta, characterExchanges: true },
+  });
+  assert.match(writtenOn, /BRIN_LOOK/u, "Character Exchanges on: the chat's cast");
+  const byHand = await selfie({ command: everyoneCommand });
+  assert.match(byHand, /BRIN_LOOK/u, "asked for by hand, group wording still means the chat's cast");
 
   // The instruction mentions with="…" only where it can work: Character Exchanges on, and two or more characters.
   const reminderFor = async (meta: Record<string, unknown>, characterIds: string[]) =>
